@@ -162,6 +162,16 @@ specification:
         type: string
         default: ""
         validations: []
+      - name: stream.writeNestedAsJSON
+        description: |-
+          WriteNestedAsJSON writes a payload field whose value is an object, an
+          array or null as its compact JSON text (mode stream). Off by default:
+          the destination refuses such a record with REDIS_VALUE_UNSUPPORTED,
+          because the JSON text cannot be told apart from a string with the same
+          content.
+        type: bool
+        default: "false"
+        validations: []
       - name: sdk.batch.delay
         description: Maximum delay before an incomplete batch is written to the destination.
         type: duration
