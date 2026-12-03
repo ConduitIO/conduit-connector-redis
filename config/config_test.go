@@ -17,10 +17,18 @@ package config
 import (
 	"testing"
 
+	"github.com/conduitio-labs/conduit-connector-redis/codes"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestConfig_Validate(t *testing.T) {
 	assert.NoError(t, Config{RedisKey: "k", Mode: ModeStream}.Validate())
-	assert.ErrorContains(t, Config{RedisKey: "k", Database: -1}.Validate(), `"redis.database" must not be negative`)
+	assert.ErrorContains(t, Config{RedisKey: "k", Mode: ModeStream, Database: -1}.Validate(), `"redis.database" must not be negative`)
+}
+
+func TestConfig_Validate_PubSubRequiresOptIn(t *testing.T) {
+	err := Config{RedisKey: "k", Mode: ModePubSub}.Validate()
+	assert.Equal(t, codes.PubSubLossNotAccepted, codes.Of(err))
+	assert.ErrorContains(t, err, `parameter "pubsub.allowMessageLoss"`)
+	assert.NoError(t, Config{RedisKey: "k", Mode: ModePubSub, PubSubAllowMessageLoss: true}.Validate())
 }

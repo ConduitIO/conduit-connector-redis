@@ -37,10 +37,14 @@ func TestConfigure(t *testing.T) {
 		want    Config
 		wantErr string
 	}{{
-		name: "defaults",
-		cfg:  map[string]string{config.KeyRedisKey: "key"},
+		name:    "defaults: pubsub without opt-in",
+		cfg:     map[string]string{config.KeyRedisKey: "key"},
+		wantErr: "[REDIS_PUBSUB_LOSS_NOT_ACCEPTED]",
+	}, {
+		name: "pubsub with opt-in",
+		cfg:  map[string]string{config.KeyRedisKey: "key", config.KeyPubSubAllowMessageLoss: "true"},
 		want: Config{Config: config.Config{
-			Host: "localhost", Port: "6379", RedisKey: "key", Mode: config.ModePubSub,
+			Host: "localhost", Port: "6379", RedisKey: "key", Mode: config.ModePubSub, PubSubAllowMessageLoss: true,
 		}, PollingPeriod: time.Second},
 	}, {
 		name: "all keys",
@@ -59,7 +63,7 @@ func TestConfigure(t *testing.T) {
 		wantErr: `"redis.key"`,
 	}, {
 		name:    "invalid database",
-		cfg:     map[string]string{config.KeyRedisKey: "key", config.KeyDatabase: "database"},
+		cfg:     map[string]string{config.KeyRedisKey: "key", config.KeyMode: "stream", config.KeyDatabase: "database"},
 		wantErr: `"redis.database"`,
 	}, {
 		name:    "invalid mode",
@@ -67,7 +71,7 @@ func TestConfigure(t *testing.T) {
 		wantErr: `"mode"`,
 	}, {
 		name:    "zero polling period",
-		cfg:     map[string]string{config.KeyRedisKey: "key", config.KeyPollingPeriod: "0s"},
+		cfg:     map[string]string{config.KeyRedisKey: "key", config.KeyMode: "stream", config.KeyPollingPeriod: "0s"},
 		wantErr: `"pollingPeriod" must be positive`,
 	}}
 	for _, tt := range tests {

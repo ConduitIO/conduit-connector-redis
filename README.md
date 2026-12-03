@@ -42,6 +42,16 @@ For ex: there can be an existing key named `mystream` which holds stream DS and 
 
 ### Mode: pubsub
 
+**Pub/sub mode loses messages, and the connector refuses to start in it unless
+`pubsub.allowMessageLoss: true` is set** (error `REDIS_PUBSUB_LOSS_NOT_ACCEPTED`).
+Redis delivers a pub/sub message only to the clients subscribed when it is
+published. Messages published while the source is stopped, restarting,
+reconnecting or disconnected by Redis for being slow
+(`client-output-buffer-limit pubsub`) never reach it, messages it received but
+had not handed to Conduit are lost if it crashes, and a message the destination
+publishes while nobody is subscribed is dropped by Redis. Use `mode: stream`
+for at-least-once delivery. `mode` defaults to `pubsub`, so set it explicitly.
+
 In this mode the source subscribes to the channel provided in `redis.key` setting, during configuration, and starts listening for new messages published on the channel.
 The listener will stop only when the pipeline is paused or any error is encountered.
 **NOTE:** The connector doesn't support pattern based channel subscription, it only subscribes to a single channel using `SUBSCRIBE <key>`
@@ -119,6 +129,7 @@ The config passed to `Configure` can contain the following fields.
 | `redis.password` | the password to use for redis connection                                              | no       | "sample_password"  |
 | `mode`           | the mode of running the connector. default is pubsub                                  | no       | "pubsub", "stream" |
 | `pollingPeriod`  | polling period for the CDC mode, formatted as a time.Duration string. default is "1s" | no       | "2s", "500ms"      |
+| `pubsub.allowMessageLoss` | must be `true` to run in `pubsub` mode, which loses messages (see above). default is false | in pubsub mode | "true" |
 
 ### Known Limitations
 
@@ -156,3 +167,4 @@ The config passed to `Configure` can contain the following fields.
 | `redis.username` | the username to use for redis connection                                    | no       | "sample_user"      |
 | `redis.password` | the password to use for redis connection                                    | no       | "sample_password"  |
 | `mode`           | the mode of running the connector. default is pubsub                        | no       | "pubsub", "stream" |
+| `pubsub.allowMessageLoss` | must be `true` to run in `pubsub` mode: a message published while nobody is subscribed is dropped by Redis. default is false | in pubsub mode | "true" |
