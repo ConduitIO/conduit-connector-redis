@@ -33,6 +33,9 @@ type PubSubIterator struct {
 	records []opencdc.Record
 	mux     *sync.Mutex
 	tomb    *tomb.Tomb
+	// notify is signalled (without blocking) after a message is queued, so a
+	// waiting Next wakes up.
+	notify chan struct{}
 }
 
 // NewPubSubIterator creates a new instance of redis pubsub iterator and starts listening for new messages on channel
@@ -45,6 +48,7 @@ func NewPubSubIterator(ctx context.Context, client redis.Conn, key string) (*Pub
 		mux:     &sync.Mutex{},
 		tomb:    tmbWithCtx,
 		records: make([]opencdc.Record, 0),
+		notify:  make(chan struct{}, 1),
 	}
 
 	// subscribe to all the channels matching the passed pattern
@@ -57,39 +61,55 @@ func NewPubSubIterator(ctx context.Context, client redis.Conn, key string) (*Pub
 	return cdc, nil
 }
 
-// HasNext returns whether there are any more records to be returned
-// or when the error is to be returned by the Next function
-func (i *PubSubIterator) HasNext() bool {
-	return len(i.records) > 0 || !i.tomb.Alive() // if tomb is dead we return true so caller will fetch error with Next
+// Next blocks until a message is queued, the listener fails or ctx is
+// cancelled, and returns the oldest queued message.
+func (i *PubSubIterator) Next(ctx context.Context) (opencdc.Record, error) {
+	for {
+		if rec, ok := i.pop(); ok {
+			return rec, nil
+		}
+		select {
+		case <-i.notify:
+		case <-i.tomb.Dying():
+			// return what was queued before the listener stopped first
+			if rec, ok := i.pop(); ok {
+				return rec, nil
+			}
+			return opencdc.Record{}, i.tomb.Err()
+		case <-ctx.Done():
+			return opencdc.Record{}, ctx.Err()
+		}
+	}
 }
 
-// Next pops and returns the first message from records queue
-func (i *PubSubIterator) Next(ctx context.Context) (opencdc.Record, error) {
-	// acquire lock before popping out the first record from records slice
-	// this is to avoid simultaneous write from startIterator goroutine
+func (i *PubSubIterator) pop() (opencdc.Record, bool) {
 	i.mux.Lock()
 	defer i.mux.Unlock()
-
-	if len(i.records) > 0 {
-		// pop the first record from the records slice
-		rec := i.records[0]
-		i.records = i.records[1:] // remove the first record from slice
-		return rec, nil
+	if len(i.records) == 0 {
+		return opencdc.Record{}, false
 	}
-	select {
-	case <-i.tomb.Dying():
-		return opencdc.Record{}, i.tomb.Err()
-	case <-ctx.Done():
-		return opencdc.Record{}, ctx.Err()
-	default:
-		return opencdc.Record{}, sdk.ErrBackoffRetry
-	}
+	rec := i.records[0]
+	i.records = i.records[1:]
+	return rec, true
 }
 
-// Stop sends a kill signal to tomb, converting the tomb status to Dying
-// giving go routines time to gracefully stop execution
+// Stop stops the listener and waits for it to return. Receive blocks until
+// the server sends something, so Stop unsubscribes: the server's reply wakes
+// the listener, which then sees the tomb dying and closes the connection.
 func (i *PubSubIterator) Stop() error {
 	i.tomb.Kill(errors.New("listener stopped"))
+	select {
+	case <-i.tomb.Dead():
+		// the listener already returned (connection error)
+		return nil
+	default:
+	}
+	if err := i.psc.Unsubscribe(); err != nil {
+		// The connection is broken, so Receive returns an error and the
+		// listener stops on its own; close it to make sure.
+		_ = i.psc.Close()
+	}
+	<-i.tomb.Dead()
 	return nil
 }
 
@@ -121,6 +141,10 @@ func (i *PubSubIterator) startListener(ctx context.Context) func() error {
 						opencdc.RawData(n.Data),
 					))
 					i.mux.Unlock()
+					select {
+					case i.notify <- struct{}{}:
+					default:
+					}
 				case redis.Subscription:
 					// this message is only received at time of successful subscription/unsubscription
 					sdk.Logger(i.tomb.Context(ctx)).Trace().

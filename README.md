@@ -11,7 +11,19 @@ Run `make`.
 
 ### Testing
 
-Run `make test` to run all the tests.
+The acceptance suite and the integration tests run against a real Redis
+server (`redis:7`), not an in-memory fake. Start one with Docker and run the
+tests:
+
+```sh
+make up     # redis:7 on localhost:6379 (test/docker-compose.yml)
+make test   # REDIS_ADDR defaults to localhost:6379
+make down
+```
+
+Tests that need Redis fail when `REDIS_ADDR` is not set. Set
+`REDIS_SKIP_REAL=1` to skip them explicitly. Unit tests that only need a
+protocol-level stand-in still use `miniredis`.
 
 ## Redis Source
 

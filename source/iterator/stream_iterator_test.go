@@ -101,39 +101,6 @@ func TestStreamIterator_Next(t *testing.T) {
 	assert.Empty(t, out)
 }
 
-func TestStreamIterator_HasNext(t *testing.T) {
-	tests := []struct {
-		name     string
-		fn       func(c *StreamIterator)
-		response bool
-	}{{
-		name: "Has next",
-		fn: func(c *StreamIterator) {
-			c.buffer <- opencdc.Record{}
-		},
-		response: true,
-	}, {
-		name:     "no record in buffer",
-		fn:       func(*StreamIterator) {},
-		response: false,
-	}, {
-		name: "record in buffer, tomb dead",
-		fn: func(c *StreamIterator) {
-			c.tomb.Kill(errors.New("random error"))
-			c.buffer <- opencdc.Record{}
-		},
-		response: true,
-	}}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cdc := &StreamIterator{buffer: make(chan opencdc.Record, 1), tomb: &tomb.Tomb{}}
-			tt.fn(cdc)
-			res := cdc.HasNext()
-			assert.Equal(t, res, tt.response)
-		})
-	}
-}
-
 func TestFlush(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	tmbWithCtx, _ := tomb.WithContext(ctx)
@@ -199,8 +166,10 @@ func TestStartIterator_Err(t *testing.T) {
 }
 
 func TestStreamIterator_Stop(t *testing.T) {
+	tb := &tomb.Tomb{}
+	tb.Go(func() error { <-tb.Dying(); return nil })
 	cdc := StreamIterator{
-		tomb:   &tomb.Tomb{},
+		tomb:   tb,
 		ticker: time.NewTicker(time.Second),
 		client: redigomock.NewConn(),
 	}

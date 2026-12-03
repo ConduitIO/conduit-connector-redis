@@ -21,6 +21,7 @@ import (
 
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/conduitio-labs/conduit-connector-redis/config"
+	"github.com/conduitio-labs/conduit-connector-redis/test"
 	"github.com/conduitio/conduit-commons/opencdc"
 	"github.com/gomodule/redigo/redis"
 	"github.com/rafaeljusto/redigomock"
@@ -28,54 +29,41 @@ import (
 )
 
 func TestConfigure(t *testing.T) {
-	invalidCfg := map[string]string{
-		"host":     "localhost",
-		"key":      "key",
-		"port":     "6567",
-		"database": "database",
-		"password": "password",
-		"channel":  "sample",
-		"mode":     "test",
-	}
-	validConfig := map[string]string{
-		"host":     "localhost",
-		"key":      "key",
-		"port":     "6567",
-		"database": "database",
-		"password": "password",
-		"channel":  "sample",
-		"mode":     "pubsub",
-	}
-	type field struct {
-		cfg map[string]string
-	}
 	tests := []struct {
-		name   string
-		field  field
-		want   config.Config
-		errMsg bool
-	}{
-		{
-			name: "valid config",
-			field: field{
-				cfg: validConfig,
-			},
-			errMsg: false,
-		}, {
-			name: "invalid config",
-			field: field{
-				cfg: invalidCfg,
-			},
-			errMsg: true,
+		name    string
+		cfg     map[string]string
+		want    config.Config
+		wantErr string
+	}{{
+		name: "defaults",
+		cfg:  map[string]string{config.KeyRedisKey: "key"},
+		want: config.Config{Host: "localhost", Port: "6379", RedisKey: "key", Mode: config.ModePubSub},
+	}, {
+		name: "stream",
+		cfg: map[string]string{
+			config.KeyHost: "redis.local", config.KeyPort: "6380", config.KeyRedisKey: "key",
+			config.KeyDatabase: "1", config.KeyPassword: "p", config.KeyMode: "stream",
 		},
-	}
-	var destination Destination
+		want: config.Config{Host: "redis.local", Port: "6380", RedisKey: "key", Database: 1, Password: "p", Mode: config.ModeStream},
+	}, {
+		name:    "invalid mode",
+		cfg:     map[string]string{config.KeyRedisKey: "key", config.KeyMode: "test"},
+		wantErr: `"mode"`,
+	}, {
+		name:    "negative database",
+		cfg:     map[string]string{config.KeyRedisKey: "key", config.KeyDatabase: "-1"},
+		wantErr: `"redis.database" must not be negative`,
+	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := destination.Configure(context.Background(), tt.field.cfg)
-			if tt.errMsg {
-				assert.NotNil(t, err)
+			d := &Destination{}
+			err := test.ConfigureDestination(context.Background(), d, tt.cfg)
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
 			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, d.config.Config)
 		})
 	}
 }
@@ -154,7 +142,7 @@ func TestValidateKey(t *testing.T) {
 			fn: func(conn *redigomock.Conn) {
 				conn.Command("TYPE", "dummy_key").Expect("string")
 			},
-			err: fmt.Errorf("invalid key type: string, expected none or stream"),
+			err: fmt.Errorf(`[REDIS_KEY_WRONG_TYPE] key "dummy_key" is of type string, expected a stream or no key (parameter "redis.key"). Fix: point redis.key at a stream or an unused key name`),
 		}, {
 			name: "invalid mode",
 			mode: config.Mode("dummy_mode"),
@@ -201,10 +189,10 @@ func TestWrite(t *testing.T) {
 			},
 			err: fmt.Errorf("error publishing message to channel(dummy_key): invalid channel"),
 			destination: Destination{
-				config: config.Config{
+				config: Config{Config: config.Config{
 					Mode:     config.ModePubSub,
 					RedisKey: key,
-				},
+				}},
 			},
 		}, {
 			name: "pubsub success",
@@ -216,10 +204,10 @@ func TestWrite(t *testing.T) {
 			},
 			err: nil,
 			destination: Destination{
-				config: config.Config{
+				config: Config{Config: config.Config{
 					Mode:     config.ModePubSub,
 					RedisKey: key,
-				},
+				}},
 			},
 		},
 		{
@@ -232,10 +220,10 @@ func TestWrite(t *testing.T) {
 				conn.Command("XADD", key, "*", "some", "json").Expect("dummy_id")
 			},
 			destination: Destination{
-				config: config.Config{
+				config: Config{Config: config.Config{
 					Mode:     config.ModeStream,
 					RedisKey: key,
-				},
+				}},
 			},
 		}, {
 			name: "stream failed",
@@ -247,10 +235,10 @@ func TestWrite(t *testing.T) {
 				conn.Command("XADD", key, "*", "some", "json").ExpectError(fmt.Errorf("dummy_error"))
 			},
 			destination: Destination{
-				config: config.Config{
+				config: Config{Config: config.Config{
 					Mode:     config.ModeStream,
 					RedisKey: key,
-				},
+				}},
 			},
 		},
 		{
@@ -260,9 +248,9 @@ func TestWrite(t *testing.T) {
 			},
 			err: fmt.Errorf("invalid mode(test) encountered"),
 			destination: Destination{
-				config: config.Config{
+				config: Config{Config: config.Config{
 					Mode: "test",
-				},
+				}},
 			},
 		},
 	}
