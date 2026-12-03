@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/conduitio-labs/conduit-connector-redis/codes"
 	"github.com/conduitio/conduit-commons/opencdc"
@@ -57,6 +58,13 @@ type StreamOptions struct {
 	// replaced (REDIS_STREAM_RESET). Off by default: the source stops with
 	// the error.
 	AllowReset bool
+	// AllowLossyValues turns an entry whose fields cannot be represented in
+	// the record's JSON payload (REDIS_ENTRY_UNREPRESENTABLE: a repeated
+	// field name, or bytes that are not valid UTF-8) into a warning, and
+	// produces the record anyway: the last value of a repeated field wins
+	// and invalid bytes become U+FFFD. Off by default: the source stops with
+	// the error.
+	AllowLossyValues bool
 }
 
 type StreamIterator struct {
@@ -241,7 +249,7 @@ func (i *StreamIterator) poll(ctx context.Context) ([]opencdc.Record, error) {
 		if err != nil {
 			return nil, fmt.Errorf("error reading data from stream: %w", err)
 		}
-		records, err = toRecords(resp)
+		records, err = toRecords(resp, i.lossyValueHandler(ctx))
 		if err != nil {
 			return nil, fmt.Errorf("error converting stream data to records: %w", err)
 		}
@@ -453,8 +461,27 @@ func (i *StreamIterator) flush() error {
 	}
 }
 
-// toRecords parses the XREAD command's response and returns a slice of opencdc.Record
-func toRecords(resp []interface{}) ([]opencdc.Record, error) {
+// lossyValueHandler returns what toRecords calls for an entry it cannot
+// represent faithfully: without stream.allowLossyValues it returns the error,
+// which stops the source; with it, it logs the error as a warning and lets
+// the record be produced.
+func (i *StreamIterator) lossyValueHandler(ctx context.Context) func(error) error {
+	return func(err error) error {
+		if !i.opts.AllowLossyValues {
+			return err
+		}
+		sdk.Logger(ctx).Warn().
+			Str("code", codes.Of(err)).
+			Str("key", i.key).
+			Msg("stream.allowLossyValues is set, producing a record that differs from the stream entry: " + err.Error())
+		return nil
+	}
+}
+
+// toRecords parses the XREAD command's response and returns a slice of
+// opencdc.Record. onLossy is called for an entry that cannot be represented
+// without changing it; if it returns an error, toRecords returns it.
+func toRecords(resp []interface{}, onLossy func(error) error) ([]opencdc.Record, error) {
 	records := make([]opencdc.Record, 0)
 	for _, iKey := range resp {
 		key, idList, err := parseKeyData(iKey)
@@ -474,6 +501,14 @@ func toRecords(resp []interface{}) ([]opencdc.Record, error) {
 			rMap, err := arrInterfaceToMap(fieldList)
 			if err != nil {
 				return records, fmt.Errorf("error converting the []interface{} to map: %w", err)
+			}
+			// Invariant 6: the payload holds the entry's fields and values
+			// unchanged, or the source stops.
+			// guard: source-entry-representable tests=TestSourceValues_
+			if err := checkRepresentable(string(key), string(position), fieldList); err != nil {
+				if err := onLossy(err); err != nil {
+					return nil, err
+				}
 			}
 			payload, err := json.Marshal(rMap)
 			if err != nil {
@@ -538,6 +573,39 @@ func getTimeFromPosition(pos string) time.Time {
 		ts = time.Now().UnixMilli()
 	}
 	return time.UnixMilli(ts)
+}
+
+// checkRepresentable returns an error when the entry's fields cannot be put
+// in a JSON object unchanged: a field name that appears twice would keep
+// only its last value, and bytes that are not valid UTF-8 would become
+// U+FFFD. fields is the entry's field/value list, already checked to hold
+// bulk strings.
+func checkRepresentable(key, id string, fields []interface{}) error {
+	seen := make(map[string]bool, len(fields)/2)
+	for j := 0; j < len(fields); j += 2 {
+		name, _ := fields[j].([]byte)
+		value, _ := fields[j+1].([]byte)
+		var problem string
+		switch {
+		case seen[string(name)]:
+			problem = fmt.Sprintf("field %q appears more than once", name)
+		case !utf8.Valid(name):
+			problem = fmt.Sprintf("field name %q is not valid UTF-8", name)
+		case !utf8.Valid(value):
+			problem = fmt.Sprintf("the value of field %q is not valid UTF-8", name)
+		}
+		if problem != "" {
+			return &codes.Error{
+				Code:  codes.EntryUnrepresentable,
+				Param: "stream.allowLossyValues",
+				Msg:   fmt.Sprintf("stream %q, entry %s: %s, which the record's JSON payload cannot hold unchanged", key, id, problem),
+				Fix: "fix the producer (unique field names, UTF-8 text; encode binary data, for example as base64), " +
+					"or set stream.allowLossyValues: true to keep the last value of a repeated field and replace invalid bytes with U+FFFD",
+			}
+		}
+		seen[string(name)] = true
+	}
+	return nil
 }
 
 // arrInterfaceToMap converts the stream key-val response to map[string]string
