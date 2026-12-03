@@ -88,6 +88,32 @@ The resulting sdk.Record has the following format:
 }
 ```
 
+#### Entries removed before they were read
+
+The source never skips stream entries silently. Each poll reads the stream's
+metadata (`XINFO STREAM`) and the next entries (`XREAD`) in one `MULTI`/`EXEC`
+and stops with a coded error when entries after the position were removed
+before the source read them:
+
+* `REDIS_STREAM_GAP`: an unread entry was deleted with `XDEL`, or the stream
+  was trimmed (`XTRIM`, `XADD ... MAXLEN`/`MINID`) past entries the source had
+  not read yet. The message says how many.
+* `REDIS_STREAM_GAP_UNVERIFIABLE`: the entry at the position was trimmed and
+  the source cannot tell whether unread entries went with it. This happens
+  after a restart, until the source has read to the end of the stream once,
+  and always on Redis before 7.0, which does not report `entries-added` and
+  `max-deleted-entry-id`.
+
+Trimming entries the source has already read is normal and does not stop it.
+To skip removed entries and continue, set `stream.allowGap: true`: the source
+logs the same code as a warning and continues from the oldest entry still in
+the stream. The skipped entries are never delivered. A new pipeline (no
+position) starts at the oldest entry that exists and is not checked against
+entries removed before it started.
+
+`REDIS_POSITION_INVALID`: the saved position is not a stream entry ID (for
+example a position written in pubsub mode).
+
 #### Position Handling
 
 The connector goes through two modes.
@@ -119,6 +145,7 @@ The config passed to `Configure` can contain the following fields.
 | `redis.password` | the password to use for redis connection                                              | no       | "sample_password"  |
 | `mode`           | the mode of running the connector. default is pubsub                                  | no       | "pubsub", "stream" |
 | `pollingPeriod`  | polling period for the CDC mode, formatted as a time.Duration string. default is "1s" | no       | "2s", "500ms"      |
+| `stream.allowGap` | continue, with a warning, past stream entries removed before they were read (see above). default is false | no | "true" |
 
 ### Known Limitations
 

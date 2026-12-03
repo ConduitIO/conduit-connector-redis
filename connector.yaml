@@ -56,6 +56,16 @@ specification:
         type: string
         default: ""
         validations: []
+      - name: stream.allowGap
+        description: |-
+          StreamAllowGap continues past entries that were removed from the
+          stream (trimmed by MAXLEN/MINID or XTRIM, or deleted by XDEL) before
+          the source read them, with a warning, instead of stopping with
+          REDIS_STREAM_GAP or REDIS_STREAM_GAP_UNVERIFIABLE. Those entries are
+          never delivered. Mode stream only.
+        type: bool
+        default: "false"
+        validations: []
       - name: sdk.batch.delay
         description: |-
           Maximum delay before an incomplete batch is read from the source. 0

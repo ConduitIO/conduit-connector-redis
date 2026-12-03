@@ -36,6 +36,12 @@ type Config struct {
 	// PollingPeriod is the time between two reads of the stream (mode stream
 	// only).
 	PollingPeriod time.Duration `json:"pollingPeriod" default:"1s"`
+	// StreamAllowGap continues past entries that were removed from the
+	// stream (trimmed by MAXLEN/MINID or XTRIM, or deleted by XDEL) before
+	// the source read them, with a warning, instead of stopping with
+	// REDIS_STREAM_GAP or REDIS_STREAM_GAP_UNVERIFIABLE. Those entries are
+	// never delivered. Mode stream only.
+	StreamAllowGap bool `json:"stream.allowGap" default:"false"`
 }
 
 // Validate is called by the SDK after the configuration is decoded.
@@ -80,21 +86,29 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 		return err
 	}
 
+	var it Iterator
 	switch s.config.Mode {
 	case config.ModePubSub:
-		s.iterator, err = iterator.NewPubSubIterator(ctx, redisClient, s.config.RedisKey)
+		it, err = iterator.NewPubSubIterator(ctx, redisClient, s.config.RedisKey)
 		if err != nil {
-			return fmt.Errorf("couldn't create a pubsub iterator: %w", err)
+			err = fmt.Errorf("couldn't create a pubsub iterator: %w", err)
 		}
 	case config.ModeStream:
-		s.iterator, err = iterator.NewStreamIterator(ctx, redisClient, s.config.RedisKey, s.config.PollingPeriod, position)
+		it, err = iterator.NewStreamIterator(ctx, redisClient, s.config.RedisKey, s.config.PollingPeriod, position,
+			iterator.StreamOptions{AllowGap: s.config.StreamAllowGap})
 		if err != nil {
-			return fmt.Errorf("couldn't create a stream iterator: %w", err)
+			err = fmt.Errorf("couldn't create a stream iterator: %w", err)
 		}
 	default:
-		return fmt.Errorf("invalid mode(%v) encountered", s.config.Mode)
+		err = fmt.Errorf("invalid mode(%v) encountered", s.config.Mode)
 	}
-
+	if err != nil {
+		// Teardown is called after a failed Open; it must not see a typed
+		// nil iterator, and nothing else closes the connection.
+		_ = redisClient.Close()
+		return err
+	}
+	s.iterator = it
 	return nil
 }
 
