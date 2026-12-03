@@ -136,14 +136,15 @@ func TestFlush(t *testing.T) {
 	}
 }
 
-// expectPoll mocks one poll: MULTI, XINFO STREAM and XREAD (after 0-0) and
+// expectPoll mocks one poll: MULTI, XINFO STREAM, XREAD (after 0-0), XRANGE and
 // the EXEC reply, with xread as the XREAD reply and the key missing for
 // XINFO.
 func expectPoll(conn *redigomock.Conn, key string, xread interface{}) {
 	conn.Command("MULTI").Expect("OK")
 	conn.Command("XINFO", "STREAM", key).Expect("QUEUED")
 	conn.Command("XREAD", "COUNT", 10, "STREAMS", key, "0-0").Expect("QUEUED")
-	conn.Command("EXEC").Expect([]interface{}{redis.Error("ERR no such key"), xread})
+	conn.Command("XRANGE", key, "0-0", "0-0", "COUNT", 1).Expect("QUEUED")
+	conn.Command("EXEC").Expect([]interface{}{redis.Error("ERR no such key"), xread, []interface{}{}})
 }
 
 func TestStartIterator(t *testing.T) {

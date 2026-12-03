@@ -42,6 +42,14 @@ type Config struct {
 	// REDIS_STREAM_GAP or REDIS_STREAM_GAP_UNVERIFIABLE. Those entries are
 	// never delivered. Mode stream only.
 	StreamAllowGap bool `json:"stream.allowGap" default:"false"`
+	// StreamAllowReset reads the stream from its first entry, with a
+	// warning, when the stream behind the position is gone (deleted,
+	// evicted, lost in a restart without persistence or a failover:
+	// REDIS_STREAM_MISSING) or was replaced (recreated, restored, failed
+	// over to a replica that is behind: REDIS_STREAM_RESET), instead of
+	// stopping. Entries of the old stream the source had not read are lost.
+	// Mode stream only.
+	StreamAllowReset bool `json:"stream.allowReset" default:"false"`
 }
 
 // Validate is called by the SDK after the configuration is decoded.
@@ -95,7 +103,7 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 		}
 	case config.ModeStream:
 		it, err = iterator.NewStreamIterator(ctx, redisClient, s.config.RedisKey, s.config.PollingPeriod, position,
-			iterator.StreamOptions{AllowGap: s.config.StreamAllowGap})
+			iterator.StreamOptions{AllowGap: s.config.StreamAllowGap, AllowReset: s.config.StreamAllowReset})
 		if err != nil {
 			err = fmt.Errorf("couldn't create a stream iterator: %w", err)
 		}

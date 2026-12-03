@@ -74,6 +74,9 @@ type streamInfo struct {
 	// maxDeletedID is the greatest ID removed by XDEL. Trimming (XTRIM,
 	// XADD MAXLEN/MINID) does not update it (verified on redis 7.4.12).
 	maxDeletedID streamID
+	// hasPositionEntry is true when the entry at the iterator's position is
+	// in the stream (XRANGE <pos> <pos> in the same transaction).
+	hasPositionEntry bool
 }
 
 // parseStreamInfo parses the reply of XINFO STREAM <key> (RESP2: a flat list

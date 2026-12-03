@@ -38,6 +38,10 @@ const (
 	startID = "0-0"
 	// paramAllowGap is the source parameter that turns a gap into a warning.
 	paramAllowGap = "stream.allowGap"
+	// paramAllowReset is the source parameter that reads a missing or
+	// replaced stream from its first entry instead of stopping.
+	paramAllowReset = "stream.allowReset"
+	fixStreamReset  = "check what happened to the stream; set stream.allowReset: true to read it from its first entry"
 )
 
 // StreamOptions are the stream source settings that decide what happens when
@@ -48,6 +52,11 @@ type StreamOptions struct {
 	// be ruled out (REDIS_STREAM_GAP_UNVERIFIABLE). Off by default: the
 	// source stops with the error.
 	AllowGap bool
+	// AllowReset reads the stream from its first entry, with a warning, when
+	// the stream behind the position is gone (REDIS_STREAM_MISSING) or was
+	// replaced (REDIS_STREAM_RESET). Off by default: the source stops with
+	// the error.
+	AllowReset bool
 }
 
 type StreamIterator struct {
@@ -204,16 +213,27 @@ func (i *StreamIterator) poll(ctx context.Context) ([]opencdc.Record, error) {
 	if err := i.client.Send("XREAD", "COUNT", i.recordsPerCall, "STREAMS", i.key, i.lastID); err != nil {
 		return nil, fmt.Errorf("error reading data from stream: %w", err)
 	}
+	// Is the entry at the position still there? (Empty for 0-0.)
+	if err := i.client.Send("XRANGE", i.key, i.lastID, i.lastID, "COUNT", 1); err != nil {
+		return nil, fmt.Errorf("error reading data from stream: %w", err)
+	}
 	replies, err := redis.Values(i.client.Do("EXEC"))
 	if err != nil {
 		return nil, fmt.Errorf("error reading data from stream: %w", err)
 	}
-	if len(replies) != 2 {
-		return nil, fmt.Errorf("error reading data from stream: EXEC returned %d replies, want 2", len(replies))
+	if len(replies) != 3 {
+		return nil, fmt.Errorf("error reading data from stream: EXEC returned %d replies, want 3", len(replies))
 	}
 	info, err := parseStreamInfo(replies[0])
 	if err != nil {
 		return nil, fmt.Errorf("error reading data from stream: %w", err)
+	}
+	if info.exists {
+		posEntry, err := redis.Values(replies[2], nil)
+		if err != nil {
+			return nil, fmt.Errorf("error reading data from stream: XRANGE: %w", err)
+		}
+		info.hasPositionEntry = len(posEntry) > 0
 	}
 	var records []opencdc.Record
 	if replies[1] != nil {
@@ -228,15 +248,28 @@ func (i *StreamIterator) poll(ctx context.Context) ([]opencdc.Record, error) {
 	}
 
 	if err := i.checkContinuity(info); err != nil {
-		if !i.opts.AllowGap {
+		switch code := codes.Of(err); {
+		case (code == codes.StreamMissing || code == codes.StreamReset) && i.opts.AllowReset:
+			sdk.Logger(ctx).Warn().
+				Str("code", code).
+				Str("key", i.key).
+				Str("position", i.lastID).
+				Msg("stream.allowReset is set, reading the stream from its first entry; unread entries of the old stream are lost: " + err.Error())
+			// The entries read in this poll came after a position that
+			// means nothing in this stream: drop them and read it from
+			// the start.
+			i.lastID, i.addedKnown = startID, false
+			return nil, nil
+		case (code == codes.StreamGap || code == codes.StreamGapUnverifiable) && i.opts.AllowGap:
+			sdk.Logger(ctx).Warn().
+				Str("code", code).
+				Str("key", i.key).
+				Str("position", i.lastID).
+				Msg("stream.allowGap is set, continuing past entries that may never be delivered: " + err.Error())
+			i.addedKnown = false
+		default:
 			return nil, err
 		}
-		sdk.Logger(ctx).Warn().
-			Str("code", codes.Of(err)).
-			Str("key", i.key).
-			Str("position", i.lastID).
-			Msg("stream.allowGap is set, continuing past entries that may never be delivered: " + err.Error())
-		i.addedKnown = false
 	}
 	i.track(info, records)
 	return records, nil
@@ -255,14 +288,17 @@ func (i *StreamIterator) poll(ctx context.Context) ([]opencdc.Record, error) {
 //     the count as of lastID) must all still be there, which needs that
 //     count; without it the gap cannot be ruled out.
 func (i *StreamIterator) checkContinuity(info streamInfo) error {
-	if i.lastID == startID || !info.exists {
+	if i.lastID == startID {
 		// Nothing read yet: the source starts at the oldest entry that
-		// exists. A missing key is handled like an empty stream.
+		// exists, and waits while the key does not exist.
 		return nil
 	}
 	pos, err := parseStreamID(i.lastID)
 	if err != nil {
 		return fmt.Errorf("error parsing position: %w", err)
+	}
+	if err := i.checkSameStream(pos, info); err != nil {
+		return err
 	}
 	if !info.counters {
 		// guard: stream-gap-needs-counters tests=TestCheckContinuity_NoCounters
@@ -316,6 +352,61 @@ func (i *StreamIterator) checkContinuity(info streamInfo) error {
 			Msg: fmt.Sprintf("stream %q: %d entries were added after position %s and only %d are still in the stream: "+
 				"%d were trimmed (MAXLEN/MINID) before the source read them", i.key, unread, pos, info.length, unread-info.length),
 			Fix: "raise the stream's MAXLEN/MINID or speed up the pipeline; set stream.allowGap: true to skip the trimmed entries and continue",
+		}
+	}
+	return nil
+}
+
+// checkSameStream returns an error when the stream behind the position is
+// gone or is not the stream the position was read from.
+func (i *StreamIterator) checkSameStream(pos streamID, info streamInfo) error {
+	// Invariant 3: the source has read up to pos from this key; if the key
+	// is gone, so are the entries it had not read.
+	// guard: stream-missing tests=TestStreamReset_(DeletedWhileRunning|Evicted|RestartWithoutPersistence)
+	if !info.exists {
+		return &codes.Error{
+			Code:  codes.StreamMissing,
+			Param: paramAllowReset,
+			Msg: fmt.Sprintf("stream %q does not exist, but the source has read it up to %s: it was deleted, evicted "+
+				"(maxmemory-policy allkeys-*), or lost in a restart without persistence or a failover, "+
+				"and entries the source had not read are gone", i.key, pos),
+			Fix: "find out what removed the stream and replay what was lost; set stream.allowReset: true " +
+				"to wait for the stream and read it from its first entry",
+		}
+	}
+	// Stream IDs only grow. A stream whose greatest ID ever is before the
+	// position is an older or a new stream; entries added to it with IDs up
+	// to the position would be skipped.
+	// guard: stream-rewound tests=TestStreamReset_Rewound
+	if info.lastGeneratedID.less(pos) {
+		return &codes.Error{
+			Code:  codes.StreamReset,
+			Param: paramAllowReset,
+			Msg: fmt.Sprintf("stream %q: its last generated ID %s is before the position %s: the stream was recreated, "+
+				"restored from an older snapshot, or the server failed over to a replica that is behind", i.key, info.lastGeneratedID, pos),
+			Fix: fixStreamReset,
+		}
+	}
+	// guard: stream-counter-reset tests=TestCheckSameStream
+	if info.counters && i.addedKnown && info.entriesAdded < i.added {
+		return &codes.Error{
+			Code:  codes.StreamReset,
+			Param: paramAllowReset,
+			Msg: fmt.Sprintf("stream %q: entries-added went down from %d to %d since the source read %s: "+
+				"the stream was recreated or restored", i.key, i.added, info.entriesAdded, pos),
+			Fix: fixStreamReset,
+		}
+	}
+	// Older entries are there but the position's own entry is not, and it
+	// was not deleted with XDEL: the stream was replaced.
+	// guard: stream-position-entry-replaced tests=TestStreamReset_RecreatedWhileRunning
+	if info.counters && info.hasFirst && !pos.less(info.firstID) && !info.hasPositionEntry && info.maxDeletedID.less(pos) {
+		return &codes.Error{
+			Code:  codes.StreamReset,
+			Param: paramAllowReset,
+			Msg: fmt.Sprintf("stream %q: the entry at the position %s is gone although older entries are still there "+
+				"and it was not deleted with XDEL: the stream was recreated or restored", i.key, pos),
+			Fix: fixStreamReset,
 		}
 	}
 	return nil

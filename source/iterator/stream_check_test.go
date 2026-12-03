@@ -44,7 +44,10 @@ func TestParseStreamID(t *testing.T) {
 // Redis before 7.0 reports neither entries-added nor max-deleted-entry-id.
 func TestCheckContinuity_NoCounters(t *testing.T) {
 	i := &StreamIterator{key: "k", lastID: "5-0"}
-	err := i.checkContinuity(streamInfo{exists: true, length: 3, hasFirst: true, firstID: id("1-0")})
+	err := i.checkContinuity(streamInfo{
+		exists: true, length: 3, hasFirst: true, firstID: id("1-0"),
+		lastGeneratedID: id("7-0"), hasPositionEntry: true,
+	})
 	assert.Equal(t, codes.StreamGapUnverifiable, codes.Of(err))
 
 	// nothing read yet: nothing to verify
@@ -53,7 +56,7 @@ func TestCheckContinuity_NoCounters(t *testing.T) {
 }
 
 func TestCheckContinuity(t *testing.T) {
-	base := streamInfo{exists: true, counters: true, hasFirst: true}
+	base := streamInfo{exists: true, counters: true, hasFirst: true, lastGeneratedID: id("10-0"), hasPositionEntry: true}
 	tests := []struct {
 		name       string
 		lastID     string
@@ -171,4 +174,54 @@ func TestTrack(t *testing.T) {
 	i = &StreamIterator{recordsPerCall: 10, added: 5, addedKnown: true}
 	i.track(streamInfo{exists: true}, recs("6-0"))
 	assert.False(t, i.addedKnown)
+}
+
+func TestCheckSameStream(t *testing.T) {
+	base := streamInfo{
+		exists: true, counters: true, hasFirst: true, firstID: id("1-0"), length: 10,
+		entriesAdded: 10, lastGeneratedID: id("10-0"), hasPositionEntry: true,
+	}
+	tests := []struct {
+		name       string
+		added      int64
+		addedKnown bool
+		info       func(streamInfo) streamInfo
+		want       string
+	}{{
+		name: "same stream",
+		info: func(s streamInfo) streamInfo { return s },
+	}, {
+		name: "key missing",
+		info: func(streamInfo) streamInfo { return streamInfo{} },
+		want: codes.StreamMissing,
+	}, {
+		name: "rewound: last generated ID before the position",
+		info: func(s streamInfo) streamInfo { s.lastGeneratedID, s.hasPositionEntry = id("3-0"), false; return s },
+		want: codes.StreamReset,
+	}, {
+		name: "entries-added went down", added: 10, addedKnown: true,
+		info: func(s streamInfo) streamInfo { s.entriesAdded, s.length = 4, 4; return s },
+		want: codes.StreamReset,
+	}, {
+		name: "position entry replaced",
+		info: func(s streamInfo) streamInfo { s.hasPositionEntry = false; return s },
+		want: codes.StreamReset,
+	}, {
+		name: "position entry deleted with XDEL",
+		info: func(s streamInfo) streamInfo { s.hasPositionEntry, s.maxDeletedID = false, id("5-0"); return s },
+	}, {
+		name: "position entry trimmed",
+		info: func(s streamInfo) streamInfo { s.hasPositionEntry, s.firstID = false, id("6-0"); return s },
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			i := &StreamIterator{key: "k", lastID: "5-0", added: tt.added, addedKnown: tt.addedKnown}
+			err := i.checkSameStream(id("5-0"), tt.info(base))
+			if tt.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Equal(t, tt.want, codes.Of(err), "err: %v", err)
+		})
+	}
 }
