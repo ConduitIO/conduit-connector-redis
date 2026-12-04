@@ -15,7 +15,9 @@
 package test
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -63,8 +65,8 @@ func RedisPair(t testing.TB) (primary, replica Node) {
 	network := "redis-pair-" + suffix
 	docker(t, "network", "create", network)
 	t.Cleanup(func() {
-		_ = exec.Command("docker", "rm", "-f", "redis-primary-"+suffix, "redis-replica-"+suffix).Run()
-		_ = exec.Command("docker", "network", "rm", network).Run()
+		_ = dockerCmd(context.Background(), "rm", "-f", "redis-primary-"+suffix, "redis-replica-"+suffix).Run()
+		_ = dockerCmd(context.Background(), "network", "rm", network).Run()
 	})
 	start := func(name string, extra ...string) Node {
 		args := append([]string{"run", "-d", "--name", name, "--network", network, "-p", "127.0.0.1::6379", "redis:7", "redis-server"}, extra...)
@@ -123,9 +125,15 @@ func WaitReplicated(t testing.TB, primary Node) {
 	}
 }
 
+// dockerCmd builds a docker command. The arguments come from the tests in this
+// repository (container names they generate), never from outside input.
+func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "docker", args...)
+}
+
 func docker(t testing.TB, args ...string) string {
 	t.Helper()
-	out, err := exec.Command("docker", args...).CombinedOutput()
+	out, err := dockerCmd(context.Background(), args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("docker %s: %v: %s", strings.Join(args, " "), err, out)
 	}
@@ -142,4 +150,78 @@ func waitFor(t testing.TB, d time.Duration, what string, ok func() bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// RedisStandalone starts one redis:7 container, no replica, on a host port
+// that stays the same across Kill and Start, and removes it when the test
+// ends. The returned node is what a standalone production server looks like.
+func RedisStandalone(t testing.TB) Node {
+	t.Helper()
+	requireDocker(t)
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+	name := fmt.Sprintf("redis-standalone-%d-%d", os.Getpid(), time.Now().UnixNano()%1e9)
+	t.Cleanup(func() { _ = dockerCmd(context.Background(), "rm", "-f", "-v", name).Run() })
+	docker(t, "run", "-d", "--name", name, "-p", "127.0.0.1:"+port+":6379", "redis:7", "redis-server")
+	n := Node{Name: name, Host: "127.0.0.1", Port: port}
+	n.WaitReady(t)
+	return n
+}
+
+// Kill sends SIGKILL to the node's container (a crash: no shutdown save).
+func (n Node) Kill(t testing.TB) {
+	t.Helper()
+	docker(t, "kill", "-s", "KILL", n.Name)
+}
+
+// Start starts the node's stopped container again, on the same port and with
+// the same data directory, and waits until it answers.
+func (n Node) Start(t testing.TB) {
+	t.Helper()
+	docker(t, "start", n.Name)
+	n.WaitReady(t)
+}
+
+// WaitReady waits until the node answers PING.
+func (n Node) WaitReady(t testing.TB) {
+	t.Helper()
+	waitFor(t, 30*time.Second, n.Name+" to answer", func() bool {
+		c, err := redis.Dial("tcp", n.Host+":"+n.Port)
+		if err != nil {
+			return false
+		}
+		defer c.Close()
+		_, err = c.Do("PING")
+		return err == nil
+	})
+}
+
+// Replication returns the node's INFO replication as a map.
+func (n Node) Replication(t testing.TB) map[string]string {
+	t.Helper()
+	info, err := redis.String(n.Conn(t).Do("INFO", "replication"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]string{}
+	for _, line := range strings.Split(info, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func requireDocker(t testing.TB) {
+	t.Helper()
+	if _, err := exec.LookPath("docker"); err != nil {
+		if os.Getenv("REDIS_SKIP_REAL") == "1" {
+			t.Skip("REDIS_SKIP_REAL=1: skipping test that needs Docker")
+		}
+		t.Fatalf("docker is not available: this test starts Redis containers (set REDIS_SKIP_REAL=1 to skip)")
+	}
 }

@@ -265,7 +265,10 @@ func TestCheckFailover(t *testing.T) {
 		{name: "legacy position adopts", lastID: "5-0", info: streamInfo{replID: r1, role: "master"}, adopts: r1},
 		{name: "promoted replica", lastID: "5-0", replID: r1, info: streamInfo{replID: r2, replID2: r1, role: "master"}, want: codes.StreamFailover},
 		{name: "demoted primary", lastID: "5-0", replID: r1, info: streamInfo{replID: r2, replID2: zeroReplID, role: "slave"}, want: codes.StreamFailover},
-		{name: "standalone restart", lastID: "5-0", replID: r1, info: streamInfo{replID: r2, replID2: zeroReplID, role: "master"}, adopts: r2},
+		// Unlinked: a crash restart from an older RDB looks exactly like this,
+		// and so does a second failover (replid2 is the first promotion's).
+		{name: "standalone restart", lastID: "5-0", replID: r1, info: streamInfo{replID: r2, replID2: zeroReplID, role: "master"}, want: codes.StreamFailoverUnverifiable},
+		{name: "double failover", lastID: "5-0", replID: r1, info: streamInfo{replID: r2, replID2: strings.Repeat("3", 40), role: "master"}, want: codes.StreamFailoverUnverifiable},
 		{name: "replica of the same master", lastID: "5-0", replID: r1, info: streamInfo{replID: r1, role: "slave"}},
 		{name: "no replication ID", lastID: "5-0", replID: r1, info: streamInfo{}, want: codes.StreamFailoverUnverifiable},
 		{name: "no replication ID, nothing read", lastID: "0-0", info: streamInfo{}},

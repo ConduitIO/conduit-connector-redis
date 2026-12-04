@@ -151,15 +151,21 @@ every record position carries it: `<ms>-<seq>@<master_replid>`. It stops with:
 
 * `REDIS_STREAM_FAILOVER`: the replication ID changed and the new one continues
   the old one (`master_replid2`), or the server is now a replica
-  (`role:slave`) under a different replication ID. A standalone server that
-  restarts gets a new replication ID with no link to the old one and is not a
-  failover (a restart that loses data is `REDIS_STREAM_MISSING` or
-  `REDIS_STREAM_RESET`).
-* `REDIS_STREAM_FAILOVER_UNVERIFIABLE`: the server does not report a
-  replication ID.
+  (`role:slave`) under a different replication ID.
+* `REDIS_STREAM_FAILOVER_UNVERIFIABLE`: the replication ID changed and links to
+  nothing the position records, or the server does not report one. This is what
+  a standalone server looks like after a crash restart from an RDB older than
+  the position (new `master_replid`, empty `master_replid2`, role master), and
+  what a second failover looks like (the `master_replid2` link reaches back only
+  one promotion). In both, entries written after the last snapshot or sync are
+  gone and neither the stream nor its counters show it, so the source stops.
+  **Every restart of a standalone server that changes `master_replid` stops the
+  source until `stream.allowFailover` is set.** A restart of a server that has
+  a replica attached keeps the link and is reported as
+  `REDIS_STREAM_FAILOVER`.
 
-Set `stream.allowFailover: true` to continue on the promoted server, with a
-warning; entries the old primary had not replicated are lost. Positions
+Set `stream.allowFailover: true` to continue on the new server, with a
+warning; entries the previous server had not replicated are lost. Positions
 written before v0.4.0 (plain entry IDs) still resume; the one poll after such
 a resume cannot be checked, and the position after it is. v0.3.x cannot read
 the new positions: a downgrade stops with Redis's `Invalid stream ID` error on the first read
@@ -197,7 +203,7 @@ The config passed to `Configure` can contain the following fields.
 | `mode`           | the mode of running the connector. default is pubsub                                  | no       | "pubsub", "stream" |
 | `pollingPeriod`  | polling period for the CDC mode, formatted as a time.Duration string. default is "1s" | no       | "2s", "500ms"      |
 | `stream.allowGap` | continue, with a warning, past stream entries removed before they were read (see above). default is false | no | "true" |
-| `stream.allowFailover` | continue, with a warning, after a failover to a promoted replica, or when the server reports no replication ID (see Failover). default is false | no | "true" |
+| `stream.allowFailover` | continue, with a warning, after a failover to a promoted replica, when the replication ID changed and cannot be linked to the position, or when the server reports no replication ID (see Failover). default is false | no | "true" |
 | `stream.allowReset` | read the stream from its first entry, with a warning, when it was deleted, evicted, recreated or rewound (see above). default is false | no | "true" |
 
 ### Known Limitations

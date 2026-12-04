@@ -31,7 +31,11 @@ const (
 	// to it before the failover are gone, and the stream data cannot show
 	// which.
 	StreamFailover = "REDIS_STREAM_FAILOVER"
-	// StreamFailoverUnverifiable: the server does not report a replication
-	// ID, so the source cannot tell whether it failed over.
+	// StreamFailoverUnverifiable: the source cannot prove the server holds
+	// everything the position was read from. Either the server's replication
+	// ID changed and links to nothing the position records (a restart from an
+	// RDB older than the position, or more than one failover since), or the
+	// server does not report a replication ID. Entries written to the previous
+	// server after its last sync may be gone, and the stream cannot show it.
 	StreamFailoverUnverifiable = "REDIS_STREAM_FAILOVER_UNVERIFIABLE"
 )
