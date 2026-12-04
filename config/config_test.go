@@ -15,91 +15,12 @@
 package config
 
 import (
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
-func TestParse(t *testing.T) {
-	tests := []struct {
-		name   string
-		config map[string]string
-		want   Config
-		err    error
-	}{
-		{
-			name: "Login with basic authentication",
-			config: map[string]string{
-				KeyHost:     "localhost",
-				KeyPort:     "6379",
-				KeyRedisKey: "my_key",
-				KeyPassword: "12345678",
-				KeyMode:     "pubsub",
-			},
-			want: Config{
-				Host:          "localhost",
-				RedisKey:      "my_key",
-				Port:          "6379",
-				Database:      0,
-				Password:      "12345678",
-				Mode:          ModePubSub,
-				PollingPeriod: time.Second,
-			},
-			err: nil,
-		},
-		{
-			name: "Empty host and port passed",
-			config: map[string]string{
-				KeyRedisKey: "my_key",
-				KeyDatabase: "1",
-				KeyPassword: "12345678",
-				KeyMode:     "stream",
-			},
-			want: Config{
-				Host:          "localhost",
-				RedisKey:      "my_key",
-				Port:          "6379",
-				Database:      1,
-				Password:      "12345678",
-				Mode:          ModeStream,
-				PollingPeriod: time.Second,
-			},
-			err: nil,
-		},
-		{
-			name: "Empty key passed",
-			config: map[string]string{
-				KeyPort:     "6380",
-				KeyDatabase: "0",
-				KeyPassword: "12345678",
-			},
-			want: Config{},
-			err:  fmt.Errorf("host config value must be set"),
-		},
-		{
-			name: "Invalid Mode",
-			config: map[string]string{
-				KeyHost:     "localhost",
-				KeyPort:     "6380",
-				KeyRedisKey: "my_key",
-				KeyPassword: "12345678",
-				KeyMode:     "test",
-			},
-			want: Config{},
-			err:  fmt.Errorf("mode contains unsupported value test, expected one of [pubsub stream]"),
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := Parse(tt.config)
-			if tt.err != nil {
-				assert.NotNil(t, err)
-			} else {
-				assert.NotNil(t, got)
-				assert.Equal(t, got, tt.want)
-			}
-		})
-	}
+func TestConfig_Validate(t *testing.T) {
+	assert.NoError(t, Config{RedisKey: "k", Mode: ModeStream}.Validate())
+	assert.ErrorContains(t, Config{RedisKey: "k", Database: -1}.Validate(), `"redis.database" must not be negative`)
 }

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conduitio-labs/conduit-connector-redis/codes"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"github.com/gomodule/redigo/redis"
@@ -32,6 +33,9 @@ import (
 const (
 	keyTypeNone   = "none"
 	keyTypeStream = "stream"
+	// startID is the ID XREAD reads after when there is no position: every
+	// entry ID is greater than it.
+	startID = "0-0"
 )
 
 type StreamIterator struct {
@@ -59,7 +63,12 @@ func NewStreamIterator(ctx context.Context,
 		return nil, fmt.Errorf("error fetching type of key(%s): %w", key, err)
 	}
 	if keyType != keyTypeNone && keyType != keyTypeStream {
-		return nil, fmt.Errorf("invalid key type: %s, expected none or stream", keyType)
+		return nil, &codes.Error{
+			Code:  codes.KeyWrongType,
+			Param: "redis.key",
+			Msg:   fmt.Sprintf("key %q is of type %s, expected a stream or no key", key, keyType),
+			Fix:   "point redis.key at a stream or an unused key name",
+		}
 	}
 
 	tmbWithCtx, _ := tomb.WithContext(ctx)
@@ -68,7 +77,7 @@ func NewStreamIterator(ctx context.Context,
 	lastID := string(position)
 	if lastID == "" {
 		// if position is empty, start from 0 record
-		lastID = "0-0"
+		lastID = startID
 	}
 
 	cdc := &StreamIterator{
@@ -91,28 +100,44 @@ func NewStreamIterator(ctx context.Context,
 	return cdc, nil
 }
 
-// HasNext returns whether there are any more records to be returned
-func (i *StreamIterator) HasNext() bool {
-	return len(i.buffer) > 0 || !i.tomb.Alive() // if tomb is dead we return true so caller will fetch error with Next
-}
-
-// Next returns the next record in buffer and error in case there are no more records
-// and there was an error leading to tomb dying or context was cancelled
+// Next blocks until the next record is in the buffer, the iterator fails (the
+// tomb is dying) or ctx is cancelled.
 func (i *StreamIterator) Next(ctx context.Context) (opencdc.Record, error) {
 	select {
-	case rec := <-i.buffer:
+	case rec, ok := <-i.buffer:
+		if !ok {
+			// Invariant 6: a closed buffer is the end of the iterator, not a
+			// record. Returning the zero Record with a nil error would emit
+			// an empty Create (empty position) that, once acked, restarts the
+			// source from 0-0.
+			// guard: stream-next-closed-buffer tests=TestStreamIterator_ConnectionDropped
+			return opencdc.Record{}, i.closedErr()
+		}
 		return rec, nil
 	case <-i.tomb.Dying():
-		return opencdc.Record{}, i.tomb.Err()
+		return opencdc.Record{}, i.closedErr()
 	case <-ctx.Done():
 		return opencdc.Record{}, ctx.Err()
 	}
 }
 
+// closedErr returns the error the iterator stopped with. It is never nil, so
+// a caller can not mistake a stopped iterator for an empty read.
+func (i *StreamIterator) closedErr() error {
+	if err := i.tomb.Err(); err != nil && !errors.Is(err, tomb.ErrStillAlive) {
+		return err
+	}
+	return errors.New("stream iterator stopped")
+}
+
 // Stop stops the go routines
+//
+// It waits for both goroutines to return before it closes the connection:
+// redigo does not support Close concurrently with Do.
 func (i *StreamIterator) Stop() error {
 	i.ticker.Stop()
 	i.tomb.Kill(errors.New("iterator stopped"))
+	<-i.tomb.Dead()
 	if err := i.client.Close(); err != nil {
 		return fmt.Errorf("error closing the redis client: %w", err)
 	}

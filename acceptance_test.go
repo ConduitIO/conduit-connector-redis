@@ -21,51 +21,61 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/conduitio-labs/conduit-connector-redis/config"
+	"github.com/conduitio-labs/conduit-connector-redis/test"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"go.uber.org/goleak"
 )
 
-const (
-	key = "dummy_key"
-)
-
+// TestAcceptance runs the SDK acceptance suite against a real Redis server
+// (REDIS_ADDR). It used to run against miniredis, an in-memory fake that does
+// not implement Redis' stream bookkeeping (XINFO, entries-added, trimming
+// metadata) or persistence, so it could not show how the connector behaves
+// against the server it is certified for.
 func TestAcceptance(t *testing.T) {
-	mr, err := miniredis.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mr.Close()
+	host, port := test.RedisAddr(t)
+	conn := test.RedisConn(t)
+
 	sourceConf := map[string]string{
-		config.KeyHost:          mr.Host(),
-		config.KeyPort:          mr.Port(),
-		config.KeyRedisKey:      key,
+		config.KeyHost:          host,
+		config.KeyPort:          port,
 		config.KeyMode:          string(config.ModeStream),
-		config.KeyPollingPeriod: time.Millisecond.String(),
+		config.KeyPollingPeriod: (10 * time.Millisecond).String(),
 	}
 	destConf := map[string]string{
-		config.KeyHost:     mr.Host(),
-		config.KeyPort:     mr.Port(),
-		config.KeyRedisKey: key,
-		config.KeyMode:     string(config.ModeStream),
+		config.KeyHost: host,
+		config.KeyPort: port,
+		config.KeyMode: string(config.ModeStream),
 	}
 
-	sdk.AcceptanceTest(t, AcceptanceTestDriver{
+	driver := AcceptanceTestDriver{
 		ConfigurableAcceptanceTestDriver: sdk.ConfigurableAcceptanceTestDriver{
 			Config: sdk.ConfigurableAcceptanceTestDriverConfig{
 				Connector:         Connector,
 				SourceConfig:      sourceConf,
 				DestinationConfig: destConf,
 				GoleakOptions:     []goleak.Option{goleak.IgnoreCurrent()},
-				AfterTest: func(*testing.T) {
-					mr.FlushAll()
-				},
 			},
 		},
 		rand: rand.New(rand.NewSource(time.Now().UnixNano())), //nolint:gosec // only used for testing purpose
-	})
+	}
+	// Every test gets its own stream, so a test never reads what an earlier
+	// one wrote and the suite can share one server.
+	driver.Config.BeforeTest = func(t *testing.T) {
+		key := test.UniqueKey(t)
+		sourceConf[config.KeyRedisKey] = key
+		destConf[config.KeyRedisKey] = key
+		_, err := conn.Do("DEL", key)
+		if err != nil {
+			t.Fatalf("DEL %s: %v", key, err)
+		}
+	}
+	driver.Config.AfterTest = func(*testing.T) {
+		_, _ = conn.Do("DEL", sourceConf[config.KeyRedisKey])
+	}
+
+	sdk.AcceptanceTest(t, driver)
 }
 
 type AcceptanceTestDriver struct {
@@ -75,6 +85,7 @@ type AcceptanceTestDriver struct {
 
 // GenerateRecord overrides the pre-defined generate record function to generate the records in required format.
 func (d AcceptanceTestDriver) GenerateRecord(*testing.T, opencdc.Operation) opencdc.Record {
+	key := d.Config.SourceConfig[config.KeyRedisKey]
 	return opencdc.Record{
 		Operation: opencdc.OperationCreate,
 		Metadata:  opencdc.Metadata{"key": key},

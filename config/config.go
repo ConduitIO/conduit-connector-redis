@@ -12,15 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Package config holds the configuration shared by the Redis source and
+// destination. The parameter names are the ones the connector has always
+// used (redis.host, redis.key, mode, ...), so existing pipeline
+// configurations keep working unchanged.
 package config
 
 import (
-	"errors"
+	"context"
 	"fmt"
-	"strconv"
-	"time"
+
+	"github.com/gomodule/redigo/redis"
 )
 
+// Names of the configuration parameters, as they appear in a pipeline
+// configuration.
 const (
 	KeyHost          = "redis.host"
 	KeyPort          = "redis.port"
@@ -30,40 +36,11 @@ const (
 	KeyPassword      = "redis.password"
 	KeyMode          = "mode"
 	KeyPollingPeriod = "pollingPeriod"
-
-	defaultHost          = "localhost"
-	defaultPort          = "6379"
-	defaultPollingPeriod = "1s"
 )
 
-type Config struct {
-	// Host is the redis host to connect to. default is localhost
-	Host string
-	// Port is the redis port to connect to. default is 6379
-	Port string
-	// Username to be used for connecting to redis. default is ""
-	Username string
-	// Password to be used for connecting to redis. default is ""
-	Password string // Database is an optional parameter used for connecting to a specified database number
-	// default is 0
-	Database int
-	// RedisKey is the redis key that we want to track
-	// This config expects a valid key name for ModeStream and the key should be of type none or stream
-	// Check the key type in redis using `TYPE <key>`.
-	// For ModePubSub, this config expects a valid channel name to subscribe to.
-	// There is no key type for channels in redis and a channel can have same name as an existing key of DS type in redis.
-	RedisKey string
-	// Mode can be thought of as the redis key type, it is used to start the corresponding iterator.
-	// Since there is no type for pubsub channels, it is not possible to decide which iterator to run at runtime
-	// by using the `TYPE key` command, furthermore, the channel name can have a key of some other type existing in the redis.
-	// So, it is required to add this detail manually during configuration
-	Mode Mode
-	// PollingPeriod is only used for source connector in stream mode
-	// This period is used by StreamIterator to poll for new data at regular intervals.
-	PollingPeriod time.Duration
-}
-
-// Mode is the type used to supply the type of redis.key supplied in config, it is used to start corresponding iterator
+// Mode is the Redis data type the connector reads or writes. It cannot be
+// derived from the key at runtime: a Pub/Sub channel has no key type, and a
+// channel may share its name with a key of any type.
 type Mode string
 
 const (
@@ -71,74 +48,47 @@ const (
 	ModeStream Mode = "stream"
 )
 
-var modeAll = []string{string(ModePubSub), string(ModeStream)}
+// Config is the configuration shared by the source and the destination.
+type Config struct {
+	// Host is the Redis host to connect to.
+	Host string `json:"redis.host" default:"localhost"`
+	// Port is the Redis port to connect to.
+	Port string `json:"redis.port" default:"6379"`
+	// RedisKey is the stream key (mode stream) or the channel name (mode
+	// pubsub). In stream mode the key must not exist or be a stream
+	// (`TYPE <key>` returns none or stream).
+	RedisKey string `json:"redis.key" validate:"required"`
+	// Database is the Redis database number to select.
+	Database int `json:"redis.database" default:"0"`
+	// Username is used to authenticate (Redis 6 ACL). Empty means no username.
+	Username string `json:"redis.username"`
+	// Password is used to authenticate. Empty means no authentication.
+	Password string `json:"redis.password"`
+	// Mode is the Redis data type to use: pubsub or stream.
+	Mode Mode `json:"mode" default:"pubsub" validate:"inclusion=pubsub|stream"`
+}
 
-// Parse parses and validates the supplied config
-func Parse(cfg map[string]string) (Config, error) {
-	key, ok := cfg[KeyRedisKey]
-	if !ok {
-		return Config{}, requiredConfigErr(KeyRedisKey)
+// Validate checks the values the parameter validations cannot express.
+func (c Config) Validate() error {
+	if c.Database < 0 {
+		return fmt.Errorf("%q must not be negative, got %d", KeyDatabase, c.Database)
 	}
+	return nil
+}
 
-	pollingPeriod := cfg[KeyPollingPeriod]
-	if pollingPeriod == "" {
-		pollingPeriod = defaultPollingPeriod
+// Dial opens a connection to the configured Redis server and selects the
+// configured database.
+func (c Config) Dial(ctx context.Context) (redis.Conn, error) {
+	opts := []redis.DialOption{redis.DialDatabase(c.Database)}
+	if c.Password != "" {
+		opts = append(opts, redis.DialPassword(c.Password))
 	}
-
-	pollingDuration, err := time.ParseDuration(pollingPeriod)
+	if c.Username != "" {
+		opts = append(opts, redis.DialUsername(c.Username))
+	}
+	conn, err := redis.DialContext(ctx, "tcp", c.Host+":"+c.Port, opts...)
 	if err != nil {
-		return Config{}, fmt.Errorf("invalid polling duration passed(%v)", pollingPeriod)
+		return nil, fmt.Errorf("failed to connect redis client: %w", err)
 	}
-
-	config := Config{
-		RedisKey:      key,
-		Host:          defaultHost,
-		Port:          defaultPort,
-		Password:      cfg[KeyPassword],
-		Username:      cfg[KeyUsername],
-		Mode:          ModePubSub,
-		PollingPeriod: pollingDuration,
-	}
-
-	if host := cfg[KeyHost]; host != "" {
-		config.Host = host
-	}
-
-	if port := cfg[KeyPort]; port != "" {
-		config.Port = port
-	}
-
-	if db := cfg[KeyDatabase]; db != "" {
-		dbInt, err := strconv.Atoi(db)
-		if err != nil {
-			return Config{}, errors.New("invalid database passed, should be a valid int")
-		}
-
-		config.Database = dbInt
-	}
-
-	if modeRaw := cfg[KeyMode]; modeRaw != "" {
-		if !isModeSupported(modeRaw) {
-			return Config{}, fmt.Errorf("%q contains unsupported value %q, expected one of %v", KeyMode, modeRaw, modeAll)
-		}
-
-		config.Mode = Mode(modeRaw)
-	}
-
-	return config, nil
-}
-
-// isModeSupported is used to validate the supplied mode string
-func isModeSupported(modeRaw string) bool {
-	for _, m := range modeAll {
-		if m == modeRaw {
-			return true
-		}
-	}
-	return false
-}
-
-// requiredConfigErr is a helper function to generate required config error
-func requiredConfigErr(name string) error {
-	return fmt.Errorf("%q config value must be set", name)
+	return conn, nil
 }

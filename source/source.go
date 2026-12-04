@@ -18,109 +18,87 @@ package source
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/conduitio-labs/conduit-connector-redis/config"
 	"github.com/conduitio-labs/conduit-connector-redis/source/iterator"
-	cconfig "github.com/conduitio/conduit-commons/config"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
-	"github.com/gomodule/redigo/redis"
 )
+
+// Config is the source configuration.
+type Config struct {
+	sdk.DefaultSourceMiddleware
+	config.Config
+
+	// PollingPeriod is the time between two reads of the stream (mode stream
+	// only).
+	PollingPeriod time.Duration `json:"pollingPeriod" default:"1s"`
+}
+
+// Validate is called by the SDK after the configuration is decoded.
+func (c *Config) Validate(ctx context.Context) error {
+	var errs []error
+	errs = append(errs, c.DefaultSourceMiddleware.Validate(ctx), c.Config.Validate())
+	if c.PollingPeriod <= 0 {
+		errs = append(errs, fmt.Errorf("%q must be positive, got %v", config.KeyPollingPeriod, c.PollingPeriod))
+	}
+	return errors.Join(errs...)
+}
 
 type Source struct {
 	sdk.UnimplementedSource
 
-	config   config.Config
+	config Config
+
+	// mu guards iterator. The SDK's read goroutine calls Read while Conduit
+	// calls Teardown, and in SDK v0.18.1 Teardown does not wait for that
+	// goroutine before it reaches this connector, so the two overlap.
+	mu       sync.RWMutex
 	iterator Iterator
 }
 
+// errNotOpen is returned by Read when the source was never opened or was torn
+// down while the SDK's read goroutine was still running.
+var errNotOpen = errors.New("source is not open or was torn down")
+
+// Iterator produces the records of one source mode.
 type Iterator interface {
-	HasNext() bool
+	// Next blocks until the next record is available, the iterator fails or
+	// ctx is cancelled.
 	Next(ctx context.Context) (opencdc.Record, error)
 	Stop() error
 }
 
 // NewSource returns an instance of sdk.Source
 func NewSource() sdk.Source {
-	return sdk.SourceWithMiddleware(&Source{}, sdk.DefaultSourceMiddleware()...)
+	return sdk.SourceWithMiddleware(&Source{})
 }
 
-// Parameters returns a map of named Parameters that describe how to configure the Source.
-func (s *Source) Parameters() cconfig.Parameters {
-	return map[string]cconfig.Parameter{
-		config.KeyHost: {
-			Default:     "localhost",
-			Description: "Host to the redis source",
-		},
-		config.KeyPort: {
-			Default:     "6379",
-			Description: "Port to the redis source",
-		},
-		config.KeyRedisKey: {
-			Default:     "",
-			Description: "Key name for connector to read",
-			Validations: []cconfig.Validation{cconfig.ValidationRequired{}},
-		},
-		config.KeyDatabase: {
-			Default:     "0",
-			Description: "Database name for the redis source",
-		},
-		config.KeyPassword: {
-			Default:     "",
-			Description: "Password to the redis source",
-		},
-		config.KeyUsername: {
-			Default:     "",
-			Description: "Username to the redis source",
-		},
-		config.KeyMode: {
-			Default:     "pubsub",
-			Description: "Sets the connector's operation mode. Available modes: ['pubsub', 'stream']",
-		},
-		config.KeyPollingPeriod: {
-			Default:     "1s",
-			Description: "Time duration between successive data polling from streams",
-		},
-	}
-}
-
-// Configure validates the passed config and prepares the source connector
-func (s *Source) Configure(ctx context.Context, cfg cconfig.Config) error {
-	sdk.Logger(ctx).Trace().Msg("Configuring a Source Connector...")
-	conf, err := config.Parse(cfg)
-	if err != nil {
-		return fmt.Errorf("error parsing config: %w", err)
-	}
-	s.config = conf
-	return nil
+// Config returns the source configuration the SDK decodes into.
+func (s *Source) Config() sdk.SourceConfig {
+	return &s.config
 }
 
 // Open prepare the plugin to start reading records from the given position
 func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
-	address := s.config.Host + ":" + s.config.Port
-	dialOptions := make([]redis.DialOption, 0)
-	if s.config.Password != "" {
-		dialOptions = append(dialOptions, redis.DialPassword(s.config.Password))
-	}
-	if s.config.Username != "" {
-		dialOptions = append(dialOptions, redis.DialUsername(s.config.Username))
-	}
-	dialOptions = append(dialOptions, redis.DialDatabase(s.config.Database))
-
-	redisClient, err := redis.DialContext(ctx, "tcp", address, dialOptions...)
+	redisClient, err := s.config.Dial(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to connect redis client: %w", err)
+		return err
 	}
 
+	var it Iterator
 	switch s.config.Mode {
 	case config.ModePubSub:
-		s.iterator, err = iterator.NewPubSubIterator(ctx, redisClient, s.config.RedisKey)
+		it, err = iterator.NewPubSubIterator(ctx, redisClient, s.config.RedisKey)
 		if err != nil {
 			return fmt.Errorf("couldn't create a pubsub iterator: %w", err)
 		}
 	case config.ModeStream:
-		s.iterator, err = iterator.NewStreamIterator(ctx, redisClient, s.config.RedisKey, s.config.PollingPeriod, position)
+		it, err = iterator.NewStreamIterator(ctx, redisClient, s.config.RedisKey, s.config.PollingPeriod, position)
 		if err != nil {
 			return fmt.Errorf("couldn't create a stream iterator: %w", err)
 		}
@@ -128,15 +106,33 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 		return fmt.Errorf("invalid mode(%v) encountered", s.config.Mode)
 	}
 
+	s.mu.Lock()
+	s.iterator = it
+	s.mu.Unlock()
 	return nil
 }
 
-// Read gets the next object
+// current returns the open iterator, or nil after Teardown.
+func (s *Source) current() Iterator {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.iterator
+}
+
+// Read blocks until the iterator has the next record, the iterator fails or
+// ctx is cancelled. It does not return ErrBackoffRetry while waiting: the
+// SDK's read loop (v0.18.1) never resets its backoff after a successful read,
+// so a source that returns ErrBackoffRetry whenever its buffer is momentarily
+// empty is slowed to one wake-up every 5s.
 func (s *Source) Read(ctx context.Context) (opencdc.Record, error) {
-	if !s.iterator.HasNext() {
-		return opencdc.Record{}, sdk.ErrBackoffRetry
+	it := s.current()
+	if it == nil {
+		return opencdc.Record{}, errNotOpen
 	}
-	rec, err := s.iterator.Next(ctx)
+	// Next runs outside the lock: it blocks, and Teardown must be able to
+	// take the lock and stop the iterator, which is what wakes Next up. A Next
+	// that races with Stop returns the iterator's error, never a record.
+	rec, err := it.Next(ctx)
 	if err != nil {
 		return opencdc.Record{}, fmt.Errorf("error fetching next record: %w", err)
 	}
@@ -155,12 +151,12 @@ func (s *Source) Ack(ctx context.Context, position opencdc.Position) error {
 // Teardown is called by the conduit server to stop the source connector
 // all the cleanup should be done in this function
 func (s *Source) Teardown(_ context.Context) error {
-	if s.iterator != nil {
-		err := s.iterator.Stop()
-		if err != nil {
-			return err
-		}
-		s.iterator = nil
+	s.mu.Lock()
+	it := s.iterator
+	s.iterator = nil
+	s.mu.Unlock()
+	if it == nil {
+		return nil
 	}
-	return nil
+	return it.Stop()
 }

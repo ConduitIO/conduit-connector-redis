@@ -22,41 +22,18 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/conduitio/conduit-commons/opencdc"
-	sdk "github.com/conduitio/conduit-connector-sdk"
 	"github.com/gomodule/redigo/redis"
 	"github.com/rafaeljusto/redigomock"
 	"github.com/stretchr/testify/assert"
 	"gopkg.in/tomb.v2"
 )
 
-func TestHasNext(t *testing.T) {
-	tests := []struct {
-		name     string
-		records  []opencdc.Record
-		response bool
-	}{
-		{
-			name:     "Has next",
-			records:  []opencdc.Record{{}},
-			response: true,
-		}, {
-			name:     "no next value",
-			records:  []opencdc.Record{},
-			response: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var cdc = PubSubIterator{records: tt.records, tomb: &tomb.Tomb{}}
-			res := cdc.HasNext()
-			assert.Equal(t, res, tt.response, tt.name)
-		})
-	}
-}
 func TestStop(t *testing.T) {
-	cdc := PubSubIterator{
-		tomb: &tomb.Tomb{},
-	}
+	tb := &tomb.Tomb{}
+	tb.Go(func() error { <-tb.Dying(); return nil })
+	tb.Kill(nil)
+	<-tb.Dead() // the listener already returned
+	cdc := PubSubIterator{tomb: tb}
 	err := cdc.Stop()
 	assert.Nil(t, err)
 }
@@ -64,23 +41,18 @@ func TestStop(t *testing.T) {
 func TestNext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	tmbWithCtx, ctx := tomb.WithContext(ctx)
-	var cdc PubSubIterator
-	cdc.tomb = tmbWithCtx
-	dummyRec := opencdc.Record{
-		Position: nil,
-		Metadata: nil,
-		Key:      nil,
-		Payload:  opencdc.Change{After: opencdc.RawData("dummy_payload")},
-	}
-	cdc.mux = &sync.Mutex{}
+	cdc := PubSubIterator{tomb: tmbWithCtx, mux: &sync.Mutex{}, notify: make(chan struct{}, 1)}
+	dummyRec := opencdc.Record{Payload: opencdc.Change{After: opencdc.RawData("dummy_payload")}}
 	cdc.records = append(cdc.records, dummyRec)
 	res, err := cdc.Next(ctx)
 	assert.Nil(t, err)
 	assert.Equal(t, res, dummyRec)
-	res, err = cdc.Next(ctx)
-	assert.Equal(t, opencdc.Record{}, res)
-	assert.EqualError(t, err, sdk.ErrBackoffRetry.Error())
-	cancel()
+
+	// Next blocks while nothing is queued and returns when ctx is cancelled.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
 	res, err = cdc.Next(ctx)
 	assert.Equal(t, opencdc.Record{}, res)
 	assert.EqualError(t, err, "context canceled")
@@ -155,40 +127,17 @@ func TestNewCDCIterator_Next(t *testing.T) {
 	mr.Publish(redisChannel, testMessage)
 	mr.Publish(redisChannel, testMessage1)
 
-	var rec opencdc.Record
-	ticker := time.NewTicker(400 * time.Millisecond)
-	defer ticker.Stop()
-	retryCount := 0
-	for {
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-			rec, err = res.Next(ctx)
-			if err != nil && err == sdk.ErrBackoffRetry {
-				t.Log("backoff received, waiting for 400ms")
-				if retryCount >= 10 {
-					t.Error("retry count exceeded waiting for message, failing now")
-					return
-				}
-				retryCount++
-				continue
-			}
-			assert.NoError(t, err)
-			assert.NotEmpty(t, rec.Payload)
-			assert.Equal(t, string(rec.Payload.After.Bytes()), testMessage)
+	rec, err := res.Next(ctx)
+	assert.NoError(t, err)
+	assert.Equal(t, testMessage, string(rec.Payload.After.Bytes()))
+	rec, err = res.Next(ctx)
+	assert.NoError(t, err)
+	assert.Equal(t, testMessage1, string(rec.Payload.After.Bytes()))
 
-			cancel()
-			// 2 messages were published, should not get empty record
-			rec, err = res.Next(ctx)
-			assert.NotEmpty(t, rec)
-			assert.Equal(t, string(rec.Payload.After.Bytes()), testMessage1)
-			assert.NoError(t, err)
-
-			// no more messages, try Next again
-			rec, err = res.Next(ctx)
-			assert.Empty(t, rec)
-			assert.EqualError(t, err, "context canceled")
-			return
-		}
-	}
+	// no more messages: Next blocks until ctx is cancelled
+	cancel()
+	rec, err = res.Next(ctx)
+	assert.Empty(t, rec)
+	assert.EqualError(t, err, "context canceled")
+	assert.NoError(t, res.Stop())
 }

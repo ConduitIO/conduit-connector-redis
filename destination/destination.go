@@ -17,10 +17,11 @@ package destination
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/conduitio-labs/conduit-connector-redis/codes"
 	"github.com/conduitio-labs/conduit-connector-redis/config"
-	cconfig "github.com/conduitio/conduit-commons/config"
 	"github.com/conduitio/conduit-commons/opencdc"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 	"github.com/gomodule/redigo/redis"
@@ -31,80 +32,39 @@ const (
 	keyTypeStream = "stream"
 )
 
+// Config is the destination configuration.
+type Config struct {
+	sdk.DefaultDestinationMiddleware
+	config.Config
+}
+
+// Validate is called by the SDK after the configuration is decoded.
+func (c *Config) Validate(ctx context.Context) error {
+	return errors.Join(c.DefaultDestinationMiddleware.Validate(ctx), c.Config.Validate())
+}
+
 type Destination struct {
 	sdk.UnimplementedDestination
 
-	config config.Config
+	config Config
 	client redis.Conn
 }
 
 // NewDestination returns an instance of sdk.Destination
 func NewDestination() sdk.Destination {
-	return sdk.DestinationWithMiddleware(&Destination{}, sdk.DefaultDestinationMiddleware()...)
+	return sdk.DestinationWithMiddleware(&Destination{})
 }
 
-// Parameters returns a map of named Parameters that describe how to configure the Source.
-func (d *Destination) Parameters() cconfig.Parameters {
-	return map[string]cconfig.Parameter{
-		config.KeyHost: {
-			Default:     "localhost",
-			Description: "Host to the redis source",
-		},
-		config.KeyPort: {
-			Default:     "6379",
-			Description: "Port to the redis source",
-		},
-		config.KeyRedisKey: {
-			Default:     "",
-			Description: "Key name for connector to read",
-			Validations: []cconfig.Validation{cconfig.ValidationRequired{}},
-		},
-		config.KeyDatabase: {
-			Default:     "0",
-			Description: "Database name for the redis source",
-		},
-		config.KeyPassword: {
-			Default:     "",
-			Description: "Password to the redis source",
-		},
-		config.KeyUsername: {
-			Default:     "",
-			Description: "Username to the redis source",
-		},
-		config.KeyMode: {
-			Default:     "pubsub",
-			Description: "Sets the connector's operation mode. Available modes: ['pubsub', 'stream']",
-		},
-	}
-}
-
-// Configure sets up the destination by validating and parsing the config
-func (d *Destination) Configure(ctx context.Context, cfg cconfig.Config) error {
-	sdk.Logger(ctx).Trace().Msg("Configuring a Destination Connector...")
-	conf, err := config.Parse(cfg)
-	if err != nil {
-		return fmt.Errorf("error parsing config: %w", err)
-	}
-	d.config = conf
-	return nil
+// Config returns the destination configuration the SDK decodes into.
+func (d *Destination) Config() sdk.DestinationConfig {
+	return &d.config
 }
 
 // Open creates a connection to redis and validates the type to key using Type <key> command
 func (d *Destination) Open(ctx context.Context) error {
-	address := d.config.Host + ":" + d.config.Port
-	dialOptions := make([]redis.DialOption, 0)
-
-	if d.config.Password != "" {
-		dialOptions = append(dialOptions, redis.DialPassword(d.config.Password))
-	}
-	if d.config.Username != "" {
-		dialOptions = append(dialOptions, redis.DialUsername(d.config.Username))
-	}
-	dialOptions = append(dialOptions, redis.DialDatabase(d.config.Database))
-
-	redisClient, err := redis.DialContext(ctx, "tcp", address, dialOptions...)
+	redisClient, err := d.config.Dial(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to connect redis client: %w", err)
+		return err
 	}
 
 	d.client = redisClient
@@ -119,12 +79,18 @@ func (d *Destination) validateKey(client redis.Conn) error {
 	// as we can create channel with a key even if that key already exists and have some other data type
 
 	case config.ModeStream:
-		keyType, err := redis.String(client.Do("TYPE", d.config.RedisKey))
+		key := d.config.RedisKey
+		keyType, err := redis.String(client.Do("TYPE", key))
 		if err != nil {
 			return fmt.Errorf("error fetching type of key(%s): %w", d.config.RedisKey, err)
 		}
 		if keyType != keyTypeNone && keyType != keyTypeStream {
-			return fmt.Errorf("invalid key type: %s, expected none or stream", keyType)
+			return &codes.Error{
+				Code:  codes.KeyWrongType,
+				Param: "redis.key",
+				Msg:   fmt.Sprintf("key %q is of type %s, expected a stream or no key", key, keyType),
+				Fix:   "point redis.key at a stream or an unused key name",
+			}
 		}
 	default:
 		return fmt.Errorf("invalid mode(%s) encountered", string(d.config.Mode))

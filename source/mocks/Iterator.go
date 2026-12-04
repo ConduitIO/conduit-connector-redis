@@ -14,24 +14,6 @@ type Iterator struct {
 	mock.Mock
 }
 
-// HasNext provides a mock function with no fields
-func (_m *Iterator) HasNext() bool {
-	ret := _m.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for HasNext")
-	}
-
-	var r0 bool
-	if rf, ok := ret.Get(0).(func() bool); ok {
-		r0 = rf()
-	} else {
-		r0 = ret.Get(0).(bool)
-	}
-
-	return r0
-}
-
 // Next provides a mock function with given fields: ctx
 func (_m *Iterator) Next(ctx context.Context) (opencdc.Record, error) {
 	ret := _m.Called(ctx)
