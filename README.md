@@ -42,7 +42,7 @@ For ex: there can be an existing key named `mystream` which holds stream DS and 
 
 ### Mode: pubsub
 
-**Pub/sub mode loses messages, and the connector refuses to start in it unless
+**Pub/sub mode is at-most-once: it loses messages, and the connector refuses to start in it unless
 `pubsub.allowMessageLoss: true` is set** (error `REDIS_PUBSUB_LOSS_NOT_ACCEPTED`).
 Redis delivers a pub/sub message only to the clients subscribed when it is
 published. Messages published while the source is stopped, restarting,
@@ -51,6 +51,8 @@ reconnecting or disconnected by Redis for being slow
 had not handed to Conduit are lost if it crashes, and a message the destination
 publishes while nobody is subscribed is dropped by Redis. Use `mode: stream`
 for at-least-once delivery. `mode` defaults to `pubsub`, so set it explicitly.
+This is a breaking change for existing pub/sub pipelines; the migration steps
+and release plan (v0.4.0) are in [CHANGELOG.md](CHANGELOG.md).
 
 In this mode the source subscribes to the channel provided in `redis.key` setting, during configuration, and starts listening for new messages published on the channel.
 The listener will stop only when the pipeline is paused or any error is encountered.
