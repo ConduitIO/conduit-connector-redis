@@ -57,6 +57,13 @@ type Config struct {
 	// last value of a repeated field wins and invalid bytes become U+FFFD.
 	// Mode stream only.
 	StreamAllowLossyValues bool `json:"stream.allowLossyValues" default:"false"`
+	// StreamAllowFailover makes the source continue, with a warning, when
+	// the server was promoted from a replica since the position was
+	// recorded (REDIS_STREAM_FAILOVER), or does not report a replication ID
+	// (REDIS_STREAM_FAILOVER_UNVERIFIABLE), instead of stopping. Entries the
+	// old primary had not replicated to the replica are lost. Mode stream
+	// only.
+	StreamAllowFailover bool `json:"stream.allowFailover" default:"false"`
 }
 
 // Validate is called by the SDK after the configuration is decoded.
@@ -113,6 +120,7 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 			iterator.StreamOptions{
 				AllowGap:         s.config.StreamAllowGap,
 				AllowReset:       s.config.StreamAllowReset,
+				AllowFailover:    s.config.StreamAllowFailover,
 				AllowLossyValues: s.config.StreamAllowLossyValues,
 			})
 		if err != nil {

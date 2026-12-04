@@ -290,3 +290,68 @@ func splitLines(s string) []string {
 	}
 	return append(lines, s[start:])
 }
+
+// A stream deleted and recreated with entries ABOVE the position: the IDs
+// alone look like the old stream continuing. 13-0 and 14-0 were written after
+// the source's last poll and are gone.
+func TestStreamReset_RecreatedAbovePositionWhileRunning(t *testing.T) {
+	conn := test.RedisConn(t)
+	key := test.UniqueKey(t)
+	_, _ = conn.Do("DEL", key)
+	xaddAtomically(t, conn, key, streamIDs(10, 12))
+
+	src := openStreamSource(t, key, nil, nil)
+	defer stopStreamSource(t, src)
+	if got, err := readStream(src, 3, 5*time.Second); err != nil {
+		t.Fatalf("got %v, err %v", got, err)
+	}
+	// One transaction, so the source sees the stream before or after it:
+	// 13-0 and 14-0 are added and deleted with the old stream.
+	if err := conn.Send("MULTI"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Send("XADD", key, "13-0", "n", "13")
+	_ = conn.Send("XADD", key, "14-0", "n", "14")
+	_ = conn.Send("DEL", key)
+	for _, id := range streamIDs(20, 25) {
+		_ = conn.Send("XADD", key, id, "n", id)
+	}
+	if _, err := conn.Do("EXEC"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := readStream(src, 6, 2*time.Second)
+	t.Logf("stream recreated as 20-0..25-0: read %v, err %v", got, err)
+	if len(got) != 0 {
+		t.Errorf("read %v from the recreated stream; 13-0 and 14-0 were lost", got)
+	}
+	requireCode(t, err, codes.StreamReset)
+}
+
+// Same replacement while the source is stopped. stream.allowGap must not
+// waive it: it names trimmed or deleted entries, not a replaced stream.
+func TestStreamReset_RecreatedAbovePositionWhileStopped(t *testing.T) {
+	conn := test.RedisConn(t)
+	key := test.UniqueKey(t)
+	_, _ = conn.Do("DEL", key)
+	recreate(t, conn, key, streamIDs(20, 25))
+
+	for _, extra := range []map[string]string{nil, {"stream.allowGap": "true"}} {
+		src := openStreamSource(t, key, opencdc.Position("12-0"), extra)
+		got, err := readStream(src, 6, 2*time.Second)
+		stopStreamSource(t, src)
+		t.Logf("resumed at 12-0 on a stream recreated as 20-0..25-0 (extra %v): read %v, err %v", extra, got, err)
+		if len(got) != 0 {
+			t.Errorf("read %v from the recreated stream", got)
+		}
+		requireCode(t, err, codes.StreamReset)
+	}
+
+	// stream.allowReset waives it, from the first entry.
+	src := openStreamSource(t, key, opencdc.Position("12-0"), map[string]string{"stream.allowReset": "true"})
+	defer stopStreamSource(t, src)
+	got, err := readStream(src, 6, 5*time.Second)
+	if err != nil || len(got) != 6 || got[0] != "20-0" {
+		t.Errorf("with stream.allowReset: read %v, err %v", got, err)
+	}
+}

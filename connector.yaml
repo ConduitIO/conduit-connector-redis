@@ -56,6 +56,17 @@ specification:
         type: string
         default: ""
         validations: []
+      - name: stream.allowFailover
+        description: |-
+          StreamAllowFailover makes the source continue, with a warning, when
+          the server was promoted from a replica since the position was
+          recorded (REDIS_STREAM_FAILOVER), or does not report a replication ID
+          (REDIS_STREAM_FAILOVER_UNVERIFIABLE), instead of stopping. Entries the
+          old primary had not replicated to the replica are lost. Mode stream
+          only.
+        type: bool
+        default: "false"
+        validations: []
       - name: stream.allowGap
         description: |-
           StreamAllowGap continues past entries that were removed from the
