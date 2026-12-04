@@ -38,7 +38,7 @@ func TestStreamIterator_ConnectionDropped(t *testing.T) {
 			t.Fatalf("client id: %v", err)
 		}
 		key := test.UniqueKey(t)
-		it, err := NewStreamIterator(ctx, conn, key, 10*time.Millisecond, nil)
+		it, err := NewStreamIterator(ctx, conn, key, 10*time.Millisecond, nil, StreamOptions{})
 		if err != nil {
 			t.Fatalf("new iterator: %v", err)
 		}
