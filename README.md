@@ -43,6 +43,18 @@ For ex: there can be an existing key named `mystream` which holds stream DS and 
 
 ### Mode: pubsub
 
+**Pub/sub mode is at-most-once: it loses messages, and the connector refuses to start in it unless
+`pubsub.allowMessageLoss: true` is set** (error `REDIS_PUBSUB_LOSS_NOT_ACCEPTED`).
+Redis delivers a pub/sub message only to the clients subscribed when it is
+published. Messages published while the source is stopped, restarting,
+reconnecting or disconnected by Redis for being slow
+(`client-output-buffer-limit pubsub`) never reach it, messages it received but
+had not handed to Conduit are lost if it crashes, and a message the destination
+publishes while nobody is subscribed is dropped by Redis. Use `mode: stream`
+for at-least-once delivery. `mode` defaults to `pubsub`, so set it explicitly.
+This is a breaking change for existing pub/sub pipelines; the migration steps
+and release plan (v0.4.0) are in [CHANGELOG.md](CHANGELOG.md).
+
 In this mode the source subscribes to the channel provided in `redis.key` setting, during configuration, and starts listening for new messages published on the channel.
 The listener will stop only when the pipeline is paused or any error is encountered.
 **NOTE:** The connector doesn't support pattern based channel subscription, it only subscribes to a single channel using `SUBSCRIBE <key>`
@@ -205,6 +217,7 @@ The config passed to `Configure` can contain the following fields.
 | `stream.allowGap` | continue, with a warning, past stream entries removed before they were read (see above). default is false | no | "true" |
 | `stream.allowFailover` | continue, with a warning, after a failover to a promoted replica, when the replication ID changed and cannot be linked to the position, or when the server reports no replication ID (see Failover). default is false | no | "true" |
 | `stream.allowReset` | read the stream from its first entry, with a warning, when it was deleted, evicted, recreated or rewound (see above). default is false | no | "true" |
+| `pubsub.allowMessageLoss` | must be `true` to run in `pubsub` mode, which loses messages (see above). default is false | in pubsub mode | "true" |
 
 ### Known Limitations
 
@@ -242,3 +255,4 @@ The config passed to `Configure` can contain the following fields.
 | `redis.username` | the username to use for redis connection                                    | no       | "sample_user"      |
 | `redis.password` | the password to use for redis connection                                    | no       | "sample_password"  |
 | `mode`           | the mode of running the connector. default is pubsub                        | no       | "pubsub", "stream" |
+| `pubsub.allowMessageLoss` | must be `true` to run in `pubsub` mode: a message published while nobody is subscribed is dropped by Redis. default is false | in pubsub mode | "true" |
