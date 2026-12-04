@@ -25,4 +25,13 @@ const (
 	// server failed over to a replica that is behind. Its IDs no longer line
 	// up with the position, so reading after the position would skip entries.
 	StreamReset = "REDIS_STREAM_RESET"
+	// StreamFailover: the server the source reads from is a replica that was
+	// promoted since the position was recorded (its replication history
+	// continues the recorded one). Entries the old primary had not replicated
+	// to it before the failover are gone, and the stream data cannot show
+	// which.
+	StreamFailover = "REDIS_STREAM_FAILOVER"
+	// StreamFailoverUnverifiable: the server does not report a replication
+	// ID, so the source cannot tell whether it failed over.
+	StreamFailoverUnverifiable = "REDIS_STREAM_FAILOVER_UNVERIFIABLE"
 )

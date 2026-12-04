@@ -50,6 +50,13 @@ type Config struct {
 	// stopping. Entries of the old stream the source had not read are lost.
 	// Mode stream only.
 	StreamAllowReset bool `json:"stream.allowReset" default:"false"`
+	// StreamAllowFailover makes the source continue, with a warning, when
+	// the server was promoted from a replica since the position was
+	// recorded (REDIS_STREAM_FAILOVER), or does not report a replication ID
+	// (REDIS_STREAM_FAILOVER_UNVERIFIABLE), instead of stopping. Entries the
+	// old primary had not replicated to the replica are lost. Mode stream
+	// only.
+	StreamAllowFailover bool `json:"stream.allowFailover" default:"false"`
 }
 
 // Validate is called by the SDK after the configuration is decoded.
@@ -103,7 +110,7 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 		}
 	case config.ModeStream:
 		it, err = iterator.NewStreamIterator(ctx, redisClient, s.config.RedisKey, s.config.PollingPeriod, position,
-			iterator.StreamOptions{AllowGap: s.config.StreamAllowGap, AllowReset: s.config.StreamAllowReset})
+			iterator.StreamOptions{AllowGap: s.config.StreamAllowGap, AllowFailover: s.config.StreamAllowFailover, AllowReset: s.config.StreamAllowReset})
 		if err != nil {
 			err = fmt.Errorf("couldn't create a stream iterator: %w", err)
 		}

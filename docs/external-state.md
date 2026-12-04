@@ -16,8 +16,11 @@ linked change.
 | Unread entry deleted with `XDEL` | silent skip | `REDIS_STREAM_GAP` (#203) | `TestStreamGap_XDELUnreadEntry` |
 | Stream key deleted (`DEL`) while running | waits without error | `REDIS_STREAM_MISSING`; opt-in `stream.allowReset` (#204) | `TestStreamReset_DeletedWhileRunning` |
 | Deleted and recreated | IDs up to the old position skipped | `REDIS_STREAM_RESET` (#204) | `TestStreamReset_RecreatedWhileRunning` |
+| Deleted and recreated with IDs above the position, while running or stopped | entries added before the `DEL` lost, new entries read silently | `REDIS_STREAM_RESET`, from the stream counters; `stream.allowGap` does not waive it (#204) | `TestStreamReset_RecreatedAbovePositionWhileRunning`, `...WhileStopped` |
 | Restart without persistence | Open succeeds, waits forever, unread entries gone | `REDIS_STREAM_MISSING` (#204) | `TestStreamReset_RestartWithoutPersistence` |
-| Failover to a replica that is behind | entries written on the new primary below the position skipped | `REDIS_STREAM_RESET` (#204) | `TestStreamReset_Rewound`, real failover in #204 |
+| Failover to a replica that is behind, new writes below the position | entries written on the new primary below the position skipped | `REDIS_STREAM_RESET` (#204) | `TestStreamReset_Rewound` |
+| Failover with entries the old primary had not replicated (the replica holds a prefix) | silent: the replica's stream looks like the primary's up to the position (real primary and replica, resume at `5-0`, `6-0` and `7-0` lost, read `100-0` with no error) | `REDIS_STREAM_FAILOVER` from the replication ID in the position; opt-in `stream.allowFailover`. Positions from before v0.4.0 resume unchecked once (#204) | `TestStreamFailover_StoppedSource`, `TestStreamFailover_WhileRunning`, `TestStreamFailover_LegacyPositionResumes` |
+| Standalone server restart (new `master_replid`, no `master_replid2`, role master) | not applicable | not a failover; continues (data loss in a restart shows as `REDIS_STREAM_MISSING`/`RESET`) | `TestStreamFailover_RestartIsNotFailover` |
 | Restore from an older snapshot | same as failover | `REDIS_STREAM_RESET` (#204) | `TestStreamReset_Rewound` |
 | Stream key evicted (`allkeys-*`) | waits without error | `REDIS_STREAM_MISSING` (#204) | `TestStreamReset_Evicted` |
 | Consumer group deleted | not applicable: the source uses `XREAD` with a Conduit-held position, no consumer group, no `XACK` | — | — |
@@ -36,6 +39,8 @@ Facts about Redis these rely on, checked on redis 7.4.12 with `redis-cli`:
 - `PUBLISH` with no subscriber returns 0.
 - `XADD` keeps a field name given twice.
 - Redis 6.2 `XINFO STREAM` reports neither `entries-added` nor `max-deleted-entry-id`.
+
+Limits of the failover check: a replication ID change with role master and no link to the recorded one is read as a restart; two failovers between two polls of a stopped source lose the link and are read the same way. Sentinel was not run: the connector connects to one address and Sentinel automates the `REPLICAOF NO ONE` the tests run by hand.
 
 Not covered: Sentinel and Cluster discovery (the connector connects to one
 address), and entries Redis itself loses (an unreplicated failover, a restart
