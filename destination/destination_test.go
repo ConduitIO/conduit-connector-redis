@@ -35,9 +35,13 @@ func TestConfigure(t *testing.T) {
 		want    config.Config
 		wantErr string
 	}{{
-		name: "defaults",
-		cfg:  map[string]string{config.KeyRedisKey: "key"},
-		want: config.Config{Host: "localhost", Port: "6379", RedisKey: "key", Mode: config.ModePubSub},
+		name:    "defaults: pubsub without opt-in",
+		cfg:     map[string]string{config.KeyRedisKey: "key"},
+		wantErr: "[REDIS_PUBSUB_LOSS_NOT_ACCEPTED]",
+	}, {
+		name: "pubsub with opt-in",
+		cfg:  map[string]string{config.KeyRedisKey: "key", config.KeyPubSubAllowMessageLoss: "true"},
+		want: config.Config{Host: "localhost", Port: "6379", RedisKey: "key", Mode: config.ModePubSub, PubSubAllowMessageLoss: true},
 	}, {
 		name: "stream",
 		cfg: map[string]string{
@@ -51,7 +55,7 @@ func TestConfigure(t *testing.T) {
 		wantErr: `"mode"`,
 	}, {
 		name:    "negative database",
-		cfg:     map[string]string{config.KeyRedisKey: "key", config.KeyDatabase: "-1"},
+		cfg:     map[string]string{config.KeyRedisKey: "key", config.KeyMode: "stream", config.KeyDatabase: "-1"},
 		wantErr: `"redis.database" must not be negative`,
 	}}
 	for _, tt := range tests {
