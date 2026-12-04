@@ -36,7 +36,19 @@ const (
 	// startID is the ID XREAD reads after when there is no position: every
 	// entry ID is greater than it.
 	startID = "0-0"
+	// paramAllowGap is the source parameter that turns a gap into a warning.
+	paramAllowGap = "stream.allowGap"
 )
+
+// StreamOptions are the stream source settings that decide what happens when
+// the stream does not hold what the position says it should.
+type StreamOptions struct {
+	// AllowGap continues, with a warning, when entries after the position
+	// were removed before they were read (REDIS_STREAM_GAP) or that cannot
+	// be ruled out (REDIS_STREAM_GAP_UNVERIFIABLE). Off by default: the
+	// source stops with the error.
+	AllowGap bool
+}
 
 type StreamIterator struct {
 	key             string
@@ -48,6 +60,16 @@ type StreamIterator struct {
 	ticker          *time.Ticker
 	caches          chan []opencdc.Record
 	buffer          chan opencdc.Record
+	opts            StreamOptions
+
+	// added is the stream's entries-added counter as of the entry at lastID:
+	// how many entries were ever added up to and including it. It is known
+	// (addedKnown) once the iterator has read to the end of the stream, or
+	// has read from the oldest entry with nothing deleted after it. It is
+	// what tells a trim that removed only entries the source has read from
+	// one that removed unread entries.
+	added      int64
+	addedKnown bool
 }
 
 // NewStreamIterator creates a new instance of redis stream iterator and starts polling redis stream for new changes
@@ -57,6 +79,7 @@ func NewStreamIterator(ctx context.Context,
 	key string,
 	pollingInterval time.Duration,
 	position opencdc.Position,
+	opts StreamOptions,
 ) (*StreamIterator, error) {
 	keyType, err := redis.String(client.Do("TYPE", key))
 	if err != nil {
@@ -79,6 +102,14 @@ func NewStreamIterator(ctx context.Context,
 		// if position is empty, start from 0 record
 		lastID = startID
 	}
+	if _, err := parseStreamID(lastID); err != nil {
+		return nil, &codes.Error{
+			Code: codes.PositionInvalid,
+			Msg:  fmt.Sprintf("position %q is not a stream entry ID", lastID),
+			Fix:  "the position was not written by the stream source; reset the pipeline's position to read the stream from its start",
+			Err:  err,
+		}
+	}
 
 	cdc := &StreamIterator{
 		key:             key,
@@ -88,6 +119,7 @@ func NewStreamIterator(ctx context.Context,
 		lastID:          lastID,
 		pollingInterval: pollingInterval,
 		ticker:          ticker,
+		opts:            opts,
 		// keeping the buffer length as 1, so that we are not blocked by one cache
 		// we have other batch of records ready once first batch is read
 		caches: make(chan []opencdc.Record, 1),
@@ -146,7 +178,7 @@ func (i *StreamIterator) Stop() error {
 }
 
 // startIterator is the go routine function used to poll the redis stream for new changes at regular intervals
-func (i *StreamIterator) startIterator(_ context.Context) func() error {
+func (i *StreamIterator) startIterator(ctx context.Context) func() error {
 	return func() error {
 		defer close(i.caches)
 		for {
@@ -154,16 +186,12 @@ func (i *StreamIterator) startIterator(_ context.Context) func() error {
 			case <-i.tomb.Dying():
 				return i.tomb.Err()
 			case <-i.ticker.C:
-				resp, err := redis.Values(i.client.Do("XREAD", "COUNT", i.recordsPerCall, "STREAMS", i.key, i.lastID))
+				records, err := i.poll(ctx)
 				if err != nil {
-					if err == redis.ErrNil {
-						continue
-					}
-					return fmt.Errorf("error reading data from stream: %w", err)
+					return err
 				}
-				records, err := toRecords(resp)
-				if err != nil {
-					return fmt.Errorf("error converting stream data to records: %w", err)
+				if len(records) == 0 {
+					continue
 				}
 
 				// ensure we don't fetch and keep a lot of records in memory
@@ -177,6 +205,157 @@ func (i *StreamIterator) startIterator(_ context.Context) func() error {
 				}
 			}
 		}
+	}
+}
+
+// poll reads the next entries after lastID together with the stream's
+// metadata, in one MULTI/EXEC so both describe the same state, and checks
+// that nothing between lastID and the entries read was removed.
+func (i *StreamIterator) poll(ctx context.Context) ([]opencdc.Record, error) {
+	if err := i.client.Send("MULTI"); err != nil {
+		return nil, fmt.Errorf("error reading data from stream: %w", err)
+	}
+	if err := i.client.Send("XINFO", "STREAM", i.key); err != nil {
+		return nil, fmt.Errorf("error reading data from stream: %w", err)
+	}
+	if err := i.client.Send("XREAD", "COUNT", i.recordsPerCall, "STREAMS", i.key, i.lastID); err != nil {
+		return nil, fmt.Errorf("error reading data from stream: %w", err)
+	}
+	replies, err := redis.Values(i.client.Do("EXEC"))
+	if err != nil {
+		return nil, fmt.Errorf("error reading data from stream: %w", err)
+	}
+	if len(replies) != 2 {
+		return nil, fmt.Errorf("error reading data from stream: EXEC returned %d replies, want 2", len(replies))
+	}
+	info, err := parseStreamInfo(replies[0])
+	if err != nil {
+		return nil, fmt.Errorf("error reading data from stream: %w", err)
+	}
+	var records []opencdc.Record
+	if replies[1] != nil {
+		resp, err := redis.Values(replies[1], nil)
+		if err != nil {
+			return nil, fmt.Errorf("error reading data from stream: %w", err)
+		}
+		records, err = toRecords(resp)
+		if err != nil {
+			return nil, fmt.Errorf("error converting stream data to records: %w", err)
+		}
+	}
+
+	if err := i.checkContinuity(info); err != nil {
+		if !i.opts.AllowGap {
+			return nil, err
+		}
+		sdk.Logger(ctx).Warn().
+			Str("code", codes.Of(err)).
+			Str("key", i.key).
+			Str("position", i.lastID).
+			Msg("stream.allowGap is set, continuing past entries that may never be delivered: " + err.Error())
+		i.addedKnown = false
+	}
+	i.track(info, records)
+	return records, nil
+}
+
+// checkContinuity returns an error when entries after lastID were removed
+// from the stream before the source read them, or when that cannot be ruled
+// out.
+//
+// Trimming removes the oldest entries first and does not update
+// max-deleted-entry-id; XDEL removes any entry and does. So:
+//   - an XDEL of an unread entry shows as max-deleted-entry-id > lastID;
+//   - while the entry at lastID (or an older one) is still in the stream,
+//     nothing after it can have been trimmed;
+//   - once it is gone, the entries added after lastID (entries-added minus
+//     the count as of lastID) must all still be there, which needs that
+//     count; without it the gap cannot be ruled out.
+func (i *StreamIterator) checkContinuity(info streamInfo) error {
+	if i.lastID == startID || !info.exists {
+		// Nothing read yet: the source starts at the oldest entry that
+		// exists. A missing key is handled like an empty stream.
+		return nil
+	}
+	pos, err := parseStreamID(i.lastID)
+	if err != nil {
+		return fmt.Errorf("error parsing position: %w", err)
+	}
+	if !info.counters {
+		// guard: stream-gap-needs-counters tests=TestCheckContinuity_NoCounters
+		return &codes.Error{
+			Code:  codes.StreamGapUnverifiable,
+			Param: paramAllowGap,
+			Msg: fmt.Sprintf("stream %q: the server does not report entries-added and max-deleted-entry-id "+
+				"(Redis before 7.0), so the source cannot detect entries removed after position %s before they were read", i.key, pos),
+			Fix: "upgrade to Redis 7.0 or later, or set stream.allowGap: true to accept undetected gaps",
+		}
+	}
+	// Invariant 3: an entry removed before the source read it was never
+	// delivered; continuing past it would skip it without a trace.
+	// guard: stream-gap-xdel tests=TestStreamGap_XDELUnreadEntry
+	if pos.less(info.maxDeletedID) {
+		return &codes.Error{
+			Code:  codes.StreamGap,
+			Param: paramAllowGap,
+			Msg: fmt.Sprintf("stream %q: entries after position %s were deleted (XDEL) before the source read them; "+
+				"the greatest deleted ID is %s", i.key, pos, info.maxDeletedID),
+			Fix: "find out what deleted the entries and replay them if needed; set stream.allowGap: true to skip them and continue",
+		}
+	}
+	if info.hasFirst && !pos.less(info.firstID) {
+		// The entry at the position, or an older one, is still there: no
+		// entry after the position has been trimmed.
+		return nil
+	}
+	if !pos.less(info.lastGeneratedID) {
+		// No entry was ever added after the position, so none can have
+		// been removed (for example the stream was trimmed to empty after
+		// the source had read all of it).
+		return nil
+	}
+	// guard: stream-gap-unverifiable tests=TestStreamGap_TrimmedWhileStopped
+	if !i.addedKnown {
+		return &codes.Error{
+			Code:  codes.StreamGapUnverifiable,
+			Param: paramAllowGap,
+			Msg: fmt.Sprintf("stream %q: the entry at position %s was trimmed and the source cannot tell whether "+
+				"entries it had not read were trimmed with it (it has not read to the end of the stream since it started)", i.key, pos),
+			Fix: "check the producer's MAXLEN/MINID against how far the source is behind; " +
+				"set stream.allowGap: true to continue from the oldest entry still in the stream",
+		}
+	}
+	// guard: stream-gap-trim tests=TestStreamGap_TrimmedWhileRunning
+	if unread := info.entriesAdded - i.added; unread > info.length {
+		return &codes.Error{
+			Code:  codes.StreamGap,
+			Param: paramAllowGap,
+			Msg: fmt.Sprintf("stream %q: %d entries were added after position %s and only %d are still in the stream: "+
+				"%d were trimmed (MAXLEN/MINID) before the source read them", i.key, unread, pos, info.length, unread-info.length),
+			Fix: "raise the stream's MAXLEN/MINID or speed up the pipeline; set stream.allowGap: true to skip the trimmed entries and continue",
+		}
+	}
+	return nil
+}
+
+// track updates the entries-added count as of the last entry read.
+func (i *StreamIterator) track(info streamInfo, records []opencdc.Record) {
+	if !info.counters {
+		i.addedKnown = false
+		return
+	}
+	k := int64(len(records))
+	switch {
+	case len(records) < i.recordsPerCall:
+		// The read reached the end of the stream as of the snapshot: every
+		// entry ever added is at or before the last one read.
+		i.added, i.addedKnown = info.entriesAdded, true
+	case info.hasFirst && string(records[0].Position) == info.firstID.String() && info.maxDeletedID.less(info.firstID):
+		// The batch starts at the oldest entry and nothing after it was
+		// deleted: every removed entry was older than the batch.
+		i.added, i.addedKnown = info.entriesAdded-info.length+k, true
+	case i.addedKnown:
+		i.added += k
 	}
 }
 

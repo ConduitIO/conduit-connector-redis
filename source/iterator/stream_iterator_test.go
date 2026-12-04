@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/gomodule/redigo/redis"
 	"github.com/rafaeljusto/redigomock"
 	"github.com/stretchr/testify/assert"
 	"gopkg.in/tomb.v2"
@@ -46,14 +47,22 @@ func TestNewStreamIterator(t *testing.T) {
 			err:            nil,
 			expectedLastID: "0-0",
 		}, {
-			name:          "NewCDCIterator with lastModifiedTime=2022-01-02T15:04:05Z",
-			pos:           []byte("dummy_id"),
+			name:          "NewCDCIterator with a position",
+			pos:           []byte("1652107432000-3"),
 			pollingPeriod: time.Second,
 			fn: func(conn *redigomock.Conn) {
 				conn.Command("TYPE", "dummy_key").Expect("none")
 			},
 			err:            nil,
-			expectedLastID: "dummy_id",
+			expectedLastID: "1652107432000-3",
+		}, {
+			name:          "position that is not a stream ID",
+			pos:           []byte("dummy_id"),
+			pollingPeriod: time.Second,
+			fn: func(conn *redigomock.Conn) {
+				conn.Command("TYPE", "dummy_key").Expect("none")
+			},
+			err: errors.New("[REDIS_POSITION_INVALID]"),
 		},
 	}
 	for _, tt := range tests {
@@ -61,9 +70,9 @@ func TestNewStreamIterator(t *testing.T) {
 			key := "dummy_key"
 			client := redigomock.NewConn()
 			tt.fn(client)
-			res, err := NewStreamIterator(context.Background(), client, key, tt.pollingPeriod, tt.pos)
+			res, err := NewStreamIterator(context.Background(), client, key, tt.pollingPeriod, tt.pos, StreamOptions{})
 			if tt.err != nil {
-				assert.NotNil(t, err)
+				assert.ErrorContains(t, err, tt.err.Error())
 			} else {
 				assert.NotNil(t, res)
 				assert.NotNil(t, res.caches)
@@ -127,13 +136,23 @@ func TestFlush(t *testing.T) {
 	}
 }
 
+// expectPoll mocks one poll: MULTI, XINFO STREAM and XREAD (after 0-0) and
+// the EXEC reply, with xread as the XREAD reply and the key missing for
+// XINFO.
+func expectPoll(conn *redigomock.Conn, key string, xread interface{}) {
+	conn.Command("MULTI").Expect("OK")
+	conn.Command("XINFO", "STREAM", key).Expect("QUEUED")
+	conn.Command("XREAD", "COUNT", 10, "STREAMS", key, "0-0").Expect("QUEUED")
+	conn.Command("EXEC").Expect([]interface{}{redis.Error("ERR no such key"), xread})
+}
+
 func TestStartIterator(t *testing.T) {
 	key := "dummy_key"
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	conn := redigomock.NewConn()
 	tmbWithCtx, _ := tomb.WithContext(ctx)
-	conn.Command("XREAD", "COUNT", 10, "STREAMS", key, "0-0").Expect([]interface{}{[]interface{}{[]byte(key), []interface{}{[]interface{}{[]byte("1652107432000-0"), []interface{}{[]byte("key"), []byte("value")}}}}})
+	expectPoll(conn, key, []interface{}{[]interface{}{[]byte(key), []interface{}{[]interface{}{[]byte("1652107432000-0"), []interface{}{[]byte("key"), []byte("value")}}}}})
 	cdc := &StreamIterator{key: key, caches: make(chan []opencdc.Record, 1), ticker: time.NewTicker(time.Millisecond), recordsPerCall: 10, lastID: "0-0", tomb: tmbWithCtx, client: conn}
 	_ = cdc.startIterator(ctx)()
 	select {
@@ -159,7 +178,7 @@ func TestStartIterator_Err(t *testing.T) {
 	defer cancel()
 	conn := redigomock.NewConn()
 	tmbWithCtx, _ := tomb.WithContext(ctx)
-	conn.Command("XREAD", "COUNT", 10, "STREAMS", key, "0-0").Expect([]interface{}{[]interface{}{[]byte(key), []interface{}{[]interface{}{[]byte("1652107432000-0"), []interface{}{[]byte("key")}}}}})
+	expectPoll(conn, key, []interface{}{[]interface{}{[]byte(key), []interface{}{[]interface{}{[]byte("1652107432000-0"), []interface{}{[]byte("key")}}}}})
 	cdc := &StreamIterator{key: key, caches: make(chan []opencdc.Record, 1), ticker: time.NewTicker(time.Millisecond), recordsPerCall: 10, lastID: "0-0", tomb: tmbWithCtx, client: conn}
 	err := cdc.startIterator(ctx)()
 	assert.EqualError(t, err, "error converting stream data to records: error converting the []interface{} to map: arrInterfaceToMap expects even number of values result, got 1")
