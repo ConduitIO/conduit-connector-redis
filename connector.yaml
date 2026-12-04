@@ -18,7 +18,10 @@ specification:
           - type: required
             value: ""
       - name: mode
-        description: 'Mode is the Redis data type to use: pubsub or stream.'
+        description: |-
+          Mode is the Redis data type to use: pubsub or stream. Only stream mode
+          delivers at least once. Pub/sub mode loses messages and requires
+          pubsub.allowMessageLoss: true.
         type: string
         default: pubsub
         validations:
@@ -30,6 +33,17 @@ specification:
           only).
         type: duration
         default: 1s
+        validations: []
+      - name: pubsub.allowMessageLoss
+        description: |-
+          PubSubAllowMessageLoss accepts that pub/sub mode loses messages: Redis
+          delivers a message only to the clients subscribed when it is published,
+          so messages published while the source is stopped, restarting or
+          reconnecting are lost, and messages the destination publishes while
+          nobody is subscribed are dropped by Redis. Must be true in pubsub mode;
+          without it the connector refuses to start (REDIS_PUBSUB_LOSS_NOT_ACCEPTED).
+        type: bool
+        default: "false"
         validations: []
       - name: redis.database
         description: Database is the Redis database number to select.
@@ -177,12 +191,26 @@ specification:
           - type: required
             value: ""
       - name: mode
-        description: 'Mode is the Redis data type to use: pubsub or stream.'
+        description: |-
+          Mode is the Redis data type to use: pubsub or stream. Only stream mode
+          delivers at least once. Pub/sub mode loses messages and requires
+          pubsub.allowMessageLoss: true.
         type: string
         default: pubsub
         validations:
           - type: inclusion
             value: pubsub,stream
+      - name: pubsub.allowMessageLoss
+        description: |-
+          PubSubAllowMessageLoss accepts that pub/sub mode loses messages: Redis
+          delivers a message only to the clients subscribed when it is published,
+          so messages published while the source is stopped, restarting or
+          reconnecting are lost, and messages the destination publishes while
+          nobody is subscribed are dropped by Redis. Must be true in pubsub mode;
+          without it the connector refuses to start (REDIS_PUBSUB_LOSS_NOT_ACCEPTED).
+        type: bool
+        default: "false"
+        validations: []
       - name: redis.database
         description: Database is the Redis database number to select.
         type: int

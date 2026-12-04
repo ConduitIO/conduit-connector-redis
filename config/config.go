@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/conduitio-labs/conduit-connector-redis/codes"
 	"github.com/gomodule/redigo/redis"
 )
 
@@ -36,6 +37,8 @@ const (
 	KeyPassword      = "redis.password"
 	KeyMode          = "mode"
 	KeyPollingPeriod = "pollingPeriod"
+	// KeyPubSubAllowMessageLoss must be true to run in pubsub mode.
+	KeyPubSubAllowMessageLoss = "pubsub.allowMessageLoss"
 )
 
 // Mode is the Redis data type the connector reads or writes. It cannot be
@@ -64,14 +67,37 @@ type Config struct {
 	Username string `json:"redis.username"`
 	// Password is used to authenticate. Empty means no authentication.
 	Password string `json:"redis.password"`
-	// Mode is the Redis data type to use: pubsub or stream.
+	// Mode is the Redis data type to use: pubsub or stream. Only stream mode
+	// delivers at least once. Pub/sub mode loses messages and requires
+	// pubsub.allowMessageLoss: true.
 	Mode Mode `json:"mode" default:"pubsub" validate:"inclusion=pubsub|stream"`
+	// PubSubAllowMessageLoss accepts that pub/sub mode loses messages: Redis
+	// delivers a message only to the clients subscribed when it is published,
+	// so messages published while the source is stopped, restarting or
+	// reconnecting are lost, and messages the destination publishes while
+	// nobody is subscribed are dropped by Redis. Must be true in pubsub mode;
+	// without it the connector refuses to start (REDIS_PUBSUB_LOSS_NOT_ACCEPTED).
+	PubSubAllowMessageLoss bool `json:"pubsub.allowMessageLoss" default:"false"`
 }
 
 // Validate checks the values the parameter validations cannot express.
 func (c Config) Validate() error {
 	if c.Database < 0 {
 		return fmt.Errorf("%q must not be negative, got %d", KeyDatabase, c.Database)
+	}
+	// Invariant 3: a mode that can drop records without delivering them runs
+	// only when the operator has accepted that in the configuration.
+	// guard: pubsub-requires-opt-in tests=TestPubSub_(Source|Destination)_RequiresOptIn
+	if c.Mode == ModePubSub && !c.PubSubAllowMessageLoss {
+		return &codes.Error{
+			Code:  codes.PubSubLossNotAccepted,
+			Param: KeyPubSubAllowMessageLoss,
+			Msg: "mode is pubsub, which loses messages: Redis delivers a message only to clients " +
+				"subscribed when it is published, so anything published while the source is not " +
+				"subscribed, or by the destination while nobody is subscribed, is gone",
+			Fix: "use mode: stream for at-least-once delivery, or set pubsub.allowMessageLoss: true " +
+				"to accept message loss (mode defaults to pubsub, so set mode explicitly)",
+		}
 	}
 	return nil
 }
