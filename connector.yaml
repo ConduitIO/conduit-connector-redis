@@ -58,12 +58,14 @@ specification:
         validations: []
       - name: stream.allowFailover
         description: |-
-          StreamAllowFailover makes the source continue, with a warning, when
-          the server was promoted from a replica since the position was
-          recorded (REDIS_STREAM_FAILOVER), or does not report a replication ID
-          (REDIS_STREAM_FAILOVER_UNVERIFIABLE), instead of stopping. Entries the
-          old primary had not replicated to the replica are lost. Mode stream
-          only.
+          StreamAllowFailover makes the source continue, with a warning, when it
+          cannot prove the server holds everything the position was read from: the
+          server was promoted from a replica (REDIS_STREAM_FAILOVER), its replication
+          ID changed and links to nothing the source recorded, as after a restart from
+          an older snapshot or more than one failover
+          (REDIS_STREAM_FAILOVER_UNVERIFIABLE), or it does not report one, instead of
+          stopping. Entries written to the previous server that had not reached this
+          one are lost. Off by default. Mode stream only.
         type: bool
         default: "false"
         validations: []

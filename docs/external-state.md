@@ -20,7 +20,9 @@ linked change.
 | Restart without persistence | Open succeeds, waits forever, unread entries gone | `REDIS_STREAM_MISSING` (#204) | `TestStreamReset_RestartWithoutPersistence` |
 | Failover to a replica that is behind, new writes below the position | entries written on the new primary below the position skipped | `REDIS_STREAM_RESET` (#204) | `TestStreamReset_Rewound` |
 | Failover with entries the old primary had not replicated (the replica holds a prefix) | silent: the replica's stream looks like the primary's up to the position (real primary and replica, resume at `5-0`, `6-0` and `7-0` lost, read `100-0` with no error) | `REDIS_STREAM_FAILOVER` from the replication ID in the position; opt-in `stream.allowFailover`. Positions from before v0.4.0 resume unchecked once (#204) | `TestStreamFailover_StoppedSource`, `TestStreamFailover_WhileRunning`, `TestStreamFailover_LegacyPositionResumes` |
-| Standalone server restart (new `master_replid`, no `master_replid2`, role master) | not applicable | not a failover; continues (data loss in a restart shows as `REDIS_STREAM_MISSING`/`RESET`) | `TestStreamFailover_RestartIsNotFailover` |
+| Standalone server crash (`SIGKILL`) and restart from an RDB older than the position (new `master_replid`, `master_replid2` empty, role master) | silent: read `1..5`, `SAVE`, `XADD 6-0 7-0`, kill, restart, `XADD 100-0`, resume at `5-0`: `100-0` read with no error, `6-0` and `7-0` lost | `REDIS_STREAM_FAILOVER_UNVERIFIABLE`; the only way through is the opt-in `stream.allowFailover`. Every standalone restart that changes `master_replid` stops the source (#204) | `TestStreamFailover_CrashRestartOlderRDB` |
+| Two failovers while the source is stopped (promote, resync the old primary from the new one, promote it back: neither `master_replid` nor `master_replid2` is the position's) | silent: `6-0` and `7-0` lost, `100-0` read with no error | `REDIS_STREAM_FAILOVER_UNVERIFIABLE`; opt-in `stream.allowFailover` (#204) | `TestStreamFailover_DoubleFailover` |
+| Any replication ID with no link to the position's | continued | `REDIS_STREAM_FAILOVER_UNVERIFIABLE`; `stream.allowGap` and `stream.allowReset` do not waive it (#204) | `TestStreamFailover_UnlinkedReplicationID` |
 | Restore from an older snapshot | same as failover | `REDIS_STREAM_RESET` (#204) | `TestStreamReset_Rewound` |
 | Stream key evicted (`allkeys-*`) | waits without error | `REDIS_STREAM_MISSING` (#204) | `TestStreamReset_Evicted` |
 | Consumer group deleted | not applicable: the source uses `XREAD` with a Conduit-held position, no consumer group, no `XACK` | — | — |
@@ -40,8 +42,8 @@ Facts about Redis these rely on, checked on redis 7.4.12 with `redis-cli`:
 - `XADD` keeps a field name given twice.
 - Redis 6.2 `XINFO STREAM` reports neither `entries-added` nor `max-deleted-entry-id`.
 
-Limits of the failover check: a replication ID change with role master and no link to the recorded one is read as a restart; two failovers between two polls of a stopped source lose the link and are read the same way. Sentinel was not run: the connector connects to one address and Sentinel automates the `REPLICAOF NO ONE` the tests run by hand.
+The failover check fails closed: a replication ID change it cannot link to the position is an error, not a restart, because a crash restart from an older snapshot and a second failover look identical to a harmless restart in `INFO replication`. A position written before v0.4.0 has no replication ID, so the first resume from one cannot be checked (decision pending, see the PR). Sentinel was not run: the connector connects to one address and Sentinel automates the `REPLICAOF NO ONE` the tests run by hand.
 
 Not covered: Sentinel and Cluster discovery (the connector connects to one
 address), and entries Redis itself loses (an unreplicated failover, a restart
-without AOF): the source cannot recover those, it reports that they happened.
+without AOF): the source cannot recover those. It reports that the server's history changed and stops; it does not know which entries were lost.

@@ -158,9 +158,10 @@ func TestStreamFailover_WhileRunning(t *testing.T) {
 	requireCode(t, err, codes.StreamFailover)
 }
 
-// A standalone server that restarts gets a new replication ID with nothing
-// linking it to the old one. That is not a failover.
-func TestStreamFailover_RestartIsNotFailover(t *testing.T) {
+// A replication ID that links to nothing the position knows is a state the
+// source cannot verify: it stops, and only stream.allowFailover continues.
+// Neither stream.allowGap nor stream.allowReset waives it.
+func TestStreamFailover_UnlinkedReplicationID(t *testing.T) {
 	primary, _ := test.RedisPair(t)
 	key := test.UniqueKey(t)
 	xaddAtomically(t, primary.Conn(t), key, streamIDs(1, 3))
@@ -169,12 +170,133 @@ func TestStreamFailover_RestartIsNotFailover(t *testing.T) {
 	// A position recorded under another replication ID, with no link to the
 	// server's.
 	pos := opencdc.Position("3-0@" + strings.Repeat("a", 40))
-	src := openStreamSource(t, key, pos, nodeCfg(primary, nil))
+	for _, extra := range []map[string]string{nil, {"stream.allowGap": "true", "stream.allowReset": "true"}} {
+		src := openStreamSource(t, key, pos, nodeCfg(primary, extra))
+		got, err := readStream(src, 2, 2*time.Second)
+		stopStreamSource(t, src)
+		if len(got) != 0 {
+			t.Errorf("read %v under an unlinked replication ID (extra %v)", got, extra)
+		}
+		requireCode(t, err, codes.StreamFailoverUnverifiable)
+	}
+
+	src := openStreamSource(t, key, pos, nodeCfg(primary, map[string]string{"stream.allowFailover": "true"}))
 	defer stopStreamSource(t, src)
 	got, err := readStream(src, 2, 5*time.Second)
 	if err != nil || len(got) != 2 || got[0] != "4-0" {
-		t.Fatalf("read %v, err %v", got, err)
+		t.Fatalf("with stream.allowFailover: read %v, err %v", got, err)
 	}
+}
+
+// A standalone server that crashes and restarts from an RDB older than the
+// position loses the entries written after the snapshot. It comes back with a
+// new replication ID and nothing in master_replid2, and its stream is a
+// consistent prefix of the old one, so only the replication ID shows it.
+func TestStreamFailover_CrashRestartOlderRDB(t *testing.T) {
+	node := test.RedisStandalone(t)
+	key := test.UniqueKey(t)
+	conn := node.Conn(t)
+	xaddAtomically(t, conn, key, streamIDs(1, 5))
+
+	src := openStreamSource(t, key, nil, nodeCfg(node, nil))
+	if got, err := readStream(src, 5, 5*time.Second); err != nil || len(got) != 5 {
+		t.Fatalf("got %v, err %v", got, err)
+	}
+	// the position of the last record read, as Conduit would have acked it
+	last := opencdc.Position("5-0@" + node.ReplID(t))
+	stopStreamSource(t, src)
+
+	if _, err := conn.Do("SAVE"); err != nil {
+		t.Fatal(err)
+	}
+	xaddAtomically(t, conn, key, streamIDs(6, 7)) // after the snapshot: lost in the crash
+	oldID := node.ReplID(t)
+	node.Kill(t)
+	node.Start(t)
+	repl := node.Replication(t)
+	t.Logf("after the restart: master_replid %s (was %s), master_replid2 %s, role %s",
+		repl["master_replid"], oldID, repl["master_replid2"], repl["role"])
+	if repl["master_replid"] == oldID {
+		t.Fatalf("the restarted server kept its replication ID; the case this test needs did not happen")
+	}
+	xaddAtomically(t, node.Conn(t), key, []string{"100-0"})
+
+	for _, extra := range []map[string]string{nil, {"stream.allowGap": "true", "stream.allowReset": "true"}} {
+		src := openStreamSource(t, key, last, nodeCfg(node, extra))
+		got, err := readStream(src, 1, 2*time.Second)
+		stopStreamSource(t, src)
+		t.Logf("resumed at %s after the crash restart (extra %v): read %v, err %v", last, extra, got, err)
+		if len(got) != 0 {
+			t.Errorf("read %v after a crash restart from an older RDB; 6-0 and 7-0 are lost", got)
+		}
+		requireCode(t, err, codes.StreamFailoverUnverifiable)
+	}
+
+	// The unsafe continuation is the named opt-in.
+	src = openStreamSource(t, key, last, nodeCfg(node, map[string]string{"stream.allowFailover": "true"}))
+	defer stopStreamSource(t, src)
+	got, err := readStream(src, 1, 5*time.Second)
+	if err != nil || len(got) != 1 || got[0] != "100-0" {
+		t.Errorf("with stream.allowFailover: read %v, err %v", got, err)
+	}
+}
+
+// Two failovers while the source is stopped: the replica is promoted, the old
+// primary resynchronizes from it, and is promoted back. The server the source
+// resumes on has a replication ID that is neither the position's nor linked
+// to it through master_replid2, and 6-0 and 7-0 (written to the old primary
+// after the replica was cut off) are gone.
+func TestStreamFailover_DoubleFailover(t *testing.T) {
+	primary, replica := test.RedisPair(t)
+	key := test.UniqueKey(t)
+	last := failoverWithLoss(t, key, primary, replica, true)
+	original := strings.TrimPrefix(string(last), "5-0@")
+
+	pc := primary.Conn(t)
+	if _, err := pc.Do("REPLICAOF", replica.Name, "6379"); err != nil {
+		t.Fatal(err)
+	}
+	waitForSync(t, primary)
+	if _, err := pc.Do("REPLICAOF", "NO", "ONE"); err != nil {
+		t.Fatal(err)
+	}
+	repl := primary.Replication(t)
+	t.Logf("after two failovers: master_replid %s, master_replid2 %s, role %s (position's: %s)",
+		repl["master_replid"], repl["master_replid2"], repl["role"], original)
+	if repl["master_replid"] == original || repl["master_replid2"] == original || repl["role"] != "master" {
+		t.Fatalf("the replication history still links to the position's; the case this test needs did not happen")
+	}
+
+	for _, extra := range []map[string]string{nil, {"stream.allowGap": "true", "stream.allowReset": "true"}} {
+		src := openStreamSource(t, key, last, nodeCfg(primary, extra))
+		got, err := readStream(src, 1, 2*time.Second)
+		stopStreamSource(t, src)
+		t.Logf("resumed at %s after two failovers (extra %v): read %v, err %v", last, extra, got, err)
+		if len(got) != 0 {
+			t.Errorf("read %v after two failovers; 6-0 and 7-0 are lost", got)
+		}
+		requireCode(t, err, codes.StreamFailoverUnverifiable)
+	}
+
+	src := openStreamSource(t, key, last, nodeCfg(primary, map[string]string{"stream.allowFailover": "true"}))
+	defer stopStreamSource(t, src)
+	got, err := readStream(src, 1, 5*time.Second)
+	if err != nil || len(got) != 1 || got[0] != "100-0" {
+		t.Errorf("with stream.allowFailover: read %v, err %v", got, err)
+	}
+}
+
+func waitForSync(t *testing.T, replica test.Node) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		repl := replica.Replication(t)
+		if repl["master_link_status"] == "up" && repl["master_sync_in_progress"] == "0" {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("the replica did not sync")
 }
 
 // A position written before v0.4.0 has no replication ID: it is accepted
