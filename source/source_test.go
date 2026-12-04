@@ -96,33 +96,29 @@ func TestNewSource(t *testing.T) {
 
 func TestOpen(t *testing.T) {
 	tests := []struct {
-		name   string
-		err    error
-		source Source
+		name string
+		err  error
+		cfg  Config
 	}{
 		{
 			name: "open stream",
 			err:  nil,
-			source: Source{
-				config: Config{Config: config.Config{
-					Mode: config.ModeStream,
-				}, PollingPeriod: time.Second},
-			},
+			cfg: Config{Config: config.Config{
+				Mode: config.ModeStream,
+			}, PollingPeriod: time.Second},
 		}, {
 			name: "open errors",
 			err:  errors.New("invalid mode(invalid_mode) encountered"),
-			source: Source{
-				config: Config{Config: config.Config{
-					Mode: "invalid_mode",
-				}, PollingPeriod: time.Second},
-			},
+			cfg: Config{Config: config.Config{
+				Mode: "invalid_mode",
+			}, PollingPeriod: time.Second},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mr, err := miniredis.Run()
 			assert.NoError(t, err)
-			var s = tt.source
+			s := &Source{config: tt.cfg}
 			s.config.Host = mr.Host()
 			s.config.Port = mr.Port()
 			ctx, cancel := context.WithCancel(context.Background())
@@ -157,7 +153,7 @@ func TestRead(t *testing.T) {
 	m := &mocks.Iterator{}
 	m.On("Next", mock.Anything).Return(opencdc.Record{Position: opencdc.Position("1-0")}, nil).Once()
 	m.On("Next", mock.Anything).Return(opencdc.Record{}, errors.New("mock error")).Once()
-	s := Source{iterator: m}
+	s := &Source{iterator: m}
 
 	rec, err := s.Read(context.Background())
 	assert.NoError(t, err)
@@ -170,32 +166,28 @@ func TestRead(t *testing.T) {
 func TestTeardown(t *testing.T) {
 	tests := []struct {
 		name   string
-		source Source
+		source func() *Source
 		err    error
 	}{
 		{
-			name: "no client",
-			source: Source{
-				iterator: nil,
-			},
-			err: nil,
+			name:   "no client",
+			source: func() *Source { return &Source{} },
+			err:    nil,
 		},
 
 		{
 			name: " with iterator",
-			source: Source{
-				iterator: func() Iterator {
-					m := &mocks.Iterator{}
-					m.On("Stop", mock.Anything).Return(errors.New("mock error"))
-					return m
-				}(),
+			source: func() *Source {
+				m := &mocks.Iterator{}
+				m.On("Stop", mock.Anything).Return(errors.New("mock error"))
+				return &Source{iterator: m}
 			},
 			err: fmt.Errorf("mock error"),
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.source.Teardown(context.Background())
+			err := tt.source().Teardown(context.Background())
 			if tt.err != nil {
 				assert.EqualError(t, err, tt.err.Error())
 			} else {
@@ -222,4 +214,56 @@ func TestAck(t *testing.T) {
 			assert.Nil(t, err)
 		}
 	})
+}
+
+func TestRead_NotOpen(t *testing.T) {
+	s := &Source{}
+	_, err := s.Read(context.Background())
+	assert.ErrorIs(t, err, errNotOpen)
+
+	// after Teardown too
+	mr, err := miniredis.Run()
+	assert.NoError(t, err)
+	defer mr.Close()
+	s = &Source{config: Config{Config: config.Config{
+		Host: mr.Host(), Port: mr.Port(), RedisKey: "k", Mode: config.ModeStream,
+	}, PollingPeriod: time.Millisecond}}
+	assert.NoError(t, s.Open(context.Background(), opencdc.Position{}))
+	assert.NoError(t, s.Teardown(context.Background()))
+	_, err = s.Read(context.Background())
+	assert.ErrorIs(t, err, errNotOpen)
+}
+
+// TestTeardownRacesRead reproduces how SDK v0.18.1 drives a source: its read
+// goroutine keeps calling Read while Teardown runs, because
+// sourceWithBatch.Teardown does not wait for that goroutine. Before the
+// iterator was guarded this panicked with a nil dereference (source.go Read)
+// and the race detector reported the unsynchronised write in Teardown.
+func TestTeardownRacesRead(t *testing.T) {
+	mr, err := miniredis.Run()
+	assert.NoError(t, err)
+	defer mr.Close()
+
+	for i := 0; i < 300; i++ {
+		s := &Source{config: Config{Config: config.Config{
+			Host: mr.Host(), Port: mr.Port(), RedisKey: "k", Mode: config.ModeStream,
+		}, PollingPeriod: time.Millisecond}}
+		assert.NoError(t, s.Open(context.Background(), opencdc.Position{}))
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				if _, err := s.Read(context.Background()); err != nil {
+					return // Read must fail after Teardown, never panic
+				}
+			}
+		}()
+		assert.NoError(t, s.Teardown(context.Background()))
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Read did not return after Teardown")
+		}
+	}
 }
