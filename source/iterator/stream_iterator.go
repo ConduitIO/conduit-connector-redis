@@ -145,13 +145,30 @@ func NewStreamIterator(ctx context.Context,
 // tomb is dying) or ctx is cancelled.
 func (i *StreamIterator) Next(ctx context.Context) (opencdc.Record, error) {
 	select {
-	case rec := <-i.buffer:
+	case rec, ok := <-i.buffer:
+		if !ok {
+			// Invariant 6: a closed buffer is the end of the iterator, not a
+			// record. Returning the zero Record with a nil error would emit
+			// an empty Create (empty position) that, once acked, restarts the
+			// source from 0-0.
+			// guard: stream-next-closed-buffer tests=TestStreamIterator_ConnectionDropped
+			return opencdc.Record{}, i.closedErr()
+		}
 		return rec, nil
 	case <-i.tomb.Dying():
-		return opencdc.Record{}, i.tomb.Err()
+		return opencdc.Record{}, i.closedErr()
 	case <-ctx.Done():
 		return opencdc.Record{}, ctx.Err()
 	}
+}
+
+// closedErr returns the error the iterator stopped with. It is never nil, so
+// a caller can not mistake a stopped iterator for an empty read.
+func (i *StreamIterator) closedErr() error {
+	if err := i.tomb.Err(); err != nil && !errors.Is(err, tomb.ErrStillAlive) {
+		return err
+	}
+	return errors.New("stream iterator stopped")
 }
 
 // Stop stops the go routines
