@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/conduitio-labs/conduit-connector-redis/config"
@@ -72,9 +73,18 @@ func (c *Config) Validate(ctx context.Context) error {
 type Source struct {
 	sdk.UnimplementedSource
 
-	config   Config
+	config Config
+
+	// mu guards iterator. The SDK's read goroutine calls Read while Conduit
+	// calls Teardown, and in SDK v0.18.1 Teardown does not wait for that
+	// goroutine before it reaches this connector, so the two overlap.
+	mu       sync.RWMutex
 	iterator Iterator
 }
+
+// errNotOpen is returned by Read when the source was never opened or was torn
+// down while the SDK's read goroutine was still running.
+var errNotOpen = errors.New("source is not open or was torn down")
 
 // Iterator produces the records of one source mode.
 type Iterator interface {
@@ -123,8 +133,17 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 		_ = redisClient.Close()
 		return err
 	}
+	s.mu.Lock()
 	s.iterator = it
+	s.mu.Unlock()
 	return nil
+}
+
+// current returns the open iterator, or nil after Teardown.
+func (s *Source) current() Iterator {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.iterator
 }
 
 // Read blocks until the iterator has the next record, the iterator fails or
@@ -133,7 +152,14 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 // so a source that returns ErrBackoffRetry whenever its buffer is momentarily
 // empty is slowed to one wake-up every 5s.
 func (s *Source) Read(ctx context.Context) (opencdc.Record, error) {
-	rec, err := s.iterator.Next(ctx)
+	it := s.current()
+	if it == nil {
+		return opencdc.Record{}, errNotOpen
+	}
+	// Next runs outside the lock: it blocks, and Teardown must be able to
+	// take the lock and stop the iterator, which is what wakes Next up. A Next
+	// that races with Stop returns the iterator's error, never a record.
+	rec, err := it.Next(ctx)
 	if err != nil {
 		return opencdc.Record{}, fmt.Errorf("error fetching next record: %w", err)
 	}
@@ -152,12 +178,12 @@ func (s *Source) Ack(ctx context.Context, position opencdc.Position) error {
 // Teardown is called by the conduit server to stop the source connector
 // all the cleanup should be done in this function
 func (s *Source) Teardown(_ context.Context) error {
-	if s.iterator != nil {
-		err := s.iterator.Stop()
-		if err != nil {
-			return err
-		}
-		s.iterator = nil
+	s.mu.Lock()
+	it := s.iterator
+	s.iterator = nil
+	s.mu.Unlock()
+	if it == nil {
+		return nil
 	}
-	return nil
+	return it.Stop()
 }
