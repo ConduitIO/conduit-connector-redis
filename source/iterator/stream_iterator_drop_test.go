@@ -55,3 +55,29 @@ func TestStreamIterator_ConnectionDropped(t *testing.T) {
 		_ = it.Stop()
 	}
 }
+
+// Cancelling the context the iterator was opened with (what Conduit does on a
+// stop) also kills the tomb. Next must return an error only: the SDK's
+// acceptance tests dereference Key and Payload.After of every record Read
+// returns, and a zero-value record with a nil error panicked them with a nil
+// pointer dereference (seen once in ten full runs on a later PR in the stack,
+// before this fix).
+func TestStreamIterator_OpenContextCancelled(t *testing.T) {
+	for n := 0; n < 40; n++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		it, err := NewStreamIterator(ctx, test.RedisConn(t), test.UniqueKey(t), 10*time.Millisecond, nil)
+		if err != nil {
+			t.Fatalf("new iterator: %v", err)
+		}
+		cancel()
+		readCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		for call := 0; call < 5; call++ {
+			rec, err := it.Next(readCtx)
+			if err == nil {
+				t.Fatalf("round %d, Next call %d returned a record (position %q, key %v) and a nil error", n, call, rec.Position, rec.Key)
+			}
+		}
+		readCancel()
+		_ = it.Stop()
+	}
+}
