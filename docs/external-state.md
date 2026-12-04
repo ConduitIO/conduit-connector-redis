@@ -25,7 +25,7 @@ linked change.
 | Pub/sub destination, no subscriber | `Write` reports success, `PUBLISH` reached 0 receivers | same opt-in (#202) | `TestPubSub_Destination_RequiresOptIn` |
 | Destination: numbers, booleans, objects, arrays, null, duplicate fields, invalid UTF-8 | rewritten silently (`1.2345678901234567e+19`, `1e+07`, `1`, `map[a:1]`, empty string, last wins, U+FFFD); delete records panicked | written exactly, or `REDIS_VALUE_UNSUPPORTED`; opt-in `stream.writeNestedAsJSON` for objects, arrays, null (#205) | `TestDestinationValues_*` |
 | Source: repeated field names, non-UTF-8 field names or values | last wins, U+FFFD | `REDIS_ENTRY_UNREPRESENTABLE`; opt-in `stream.allowLossyValues` (#206) | `TestSourceValues_*` |
-| Connection dropped (restart, network) | the source stops with the connection error; resumes from the acked position | unchanged | — |
+| Connection dropped (restart, network) | the source emitted zero-value records with a nil error (31 of 40 drops) after the stream iterator's closed buffer won the `select` against `Dying()`; acked, the empty position restarts the source at `0-0` | `Next` returns only an error; the source stops and resumes from the acked position (#201) | `TestStreamIterator_ConnectionDropped` |
 | Wrong key type at `redis.key` | error at Open | `REDIS_KEY_WRONG_TYPE` (#201) | `TestValidateKey` |
 
 Facts about Redis these rely on, checked on redis 7.4.12 with `redis-cli`:
