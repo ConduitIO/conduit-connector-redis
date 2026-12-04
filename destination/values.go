@@ -175,8 +175,8 @@ func hex4(b []byte, at int) (rune, bool) {
 	if at+4 > len(b) {
 		return 0, false
 	}
-	v, err := strconv.ParseUint(string(b[at:at+4]), 16, 32)
-	return rune(v), err == nil
+	v, err := strconv.ParseUint(string(b[at:at+4]), 16, 16)
+	return rune(uint16(v)), err == nil
 }
 
 // noPayload is the refusal of a record that carries no payload to write (a
