@@ -20,7 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/conduitio-labs/conduit-connector-redis/codes"
@@ -45,6 +45,15 @@ func payloadToStreamArgs(payload []byte, writeNestedAsJSON bool) ([]interface{},
 	// guard: dest-utf8 tests=TestDestinationValues_InvalidUTF8
 	if !utf8.Valid(payload) {
 		return nil, unsupported("the payload is not valid UTF-8")
+	}
+	// Invariant 6: Go's decoder turns a \u escape that is not valid Unicode (a
+	// lone surrogate such as \ud800) into U+FFFD. Counting U+FFFD in the
+	// output cannot tell that apart from a real one (`\\ufffd` is the text
+	// backslash-u-f-f-f-d), so the raw string tokens are scanned instead, for
+	// names and values alike.
+	// guard: dest-invalid-escape tests=TestDestinationValues_InvalidEscape
+	if off, err := findInvalidEscape(payload); err != nil {
+		return nil, unsupported(fmt.Sprintf("the string at byte %d has a \\u escape that is not valid Unicode (%v)", off, err))
 	}
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	tok, err := dec.Token()
@@ -99,13 +108,6 @@ func streamValue(name string, raw json.RawMessage, writeNestedAsJSON bool) (stri
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return "", fmt.Errorf("invalid json received in payload: field %q: %w", name, err)
 		}
-		// The decoder turns an escape that is not valid Unicode (a lone
-		// surrogate such as \ud800) into U+FFFD. Refuse it unless the
-		// payload itself has that many U+FFFD.
-		// guard: dest-invalid-escape tests=TestDestinationValues_InvalidEscape
-		if strings.Count(s, "\ufffd") > strings.Count(string(raw), "\ufffd")+countEscapedReplacementChar(raw) {
-			return "", unsupported(fmt.Sprintf("field %q has a \\u escape that is not valid Unicode", name))
-		}
 		return s, nil
 	case '{', '[', 'n':
 		// guard: dest-nested tests=TestDestinationValues_NestedAndNull
@@ -123,9 +125,69 @@ func streamValue(name string, raw json.RawMessage, writeNestedAsJSON bool) (stri
 	}
 }
 
-func countEscapedReplacementChar(raw []byte) int {
-	s := strings.ToLower(string(raw))
-	return strings.Count(s, `\ufffd`)
+// findInvalidEscape scans the string tokens of a JSON text, tracking
+// backslash escapes, and returns the byte offset and the reason of the first
+// \u escape that is not valid Unicode: a low surrogate with no high surrogate
+// before it, or a high surrogate not followed by a low surrogate escape.
+func findInvalidEscape(b []byte) (int, error) {
+	inString := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if !inString {
+			inString = c == '"'
+			continue
+		}
+		switch c {
+		case '"':
+			inString = false
+		case '\\':
+			if i+1 >= len(b) {
+				return 0, nil // truncated: the JSON decoder reports it
+			}
+			if b[i+1] != 'u' {
+				i++ // \\, \", \n ...: skip the escaped byte
+				continue
+			}
+			r, ok := hex4(b, i+2)
+			if !ok {
+				return 0, nil // malformed: the JSON decoder reports it
+			}
+			i += 5
+			switch {
+			case r >= 0xDC00 && r <= 0xDFFF:
+				return i - 5, fmt.Errorf("lone low surrogate \\u%04x", r)
+			case r >= 0xD800 && r <= 0xDBFF:
+				lo, ok := rune(0), false
+				if i+2 < len(b) && b[i+1] == '\\' && b[i+2] == 'u' {
+					lo, ok = hex4(b, i+3)
+				}
+				if !ok || lo < 0xDC00 || lo > 0xDFFF {
+					return i - 5, fmt.Errorf("lone high surrogate \\u%04x", r)
+				}
+				i += 6
+			}
+		}
+	}
+	return 0, nil
+}
+
+func hex4(b []byte, at int) (rune, bool) {
+	if at+4 > len(b) {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(string(b[at:at+4]), 16, 32)
+	return rune(v), err == nil
+}
+
+// noPayload is the refusal of a record that carries no payload to write (a
+// delete): there is nothing to store, and writing nothing and acking would
+// hide the delete. There is no opt-in.
+func noPayload() error {
+	return &codes.Error{
+		Code: codes.ValueUnsupported,
+		Msg:  "the record has no payload (a delete or an empty record), so there is nothing to write",
+		Fix:  "drop delete records before the destination, for example with a filter processor",
+	}
 }
 
 func unsupported(msg string) error {

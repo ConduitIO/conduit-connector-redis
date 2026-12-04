@@ -112,6 +112,9 @@ func (d *Destination) Write(ctx context.Context, rec []opencdc.Record) (int, err
 	switch d.config.Mode {
 	case config.ModePubSub:
 		for i, r := range rec {
+			if r.Payload.After == nil {
+				return i, noPayload()
+			}
 			_, err := d.doWithCtx(ctx, "PUBLISH", key, string(r.Payload.After.Bytes()))
 			if err != nil {
 				return i, fmt.Errorf("error publishing message to channel(%s): %w", key, err)
@@ -122,6 +125,9 @@ func (d *Destination) Write(ctx context.Context, rec []opencdc.Record) (int, err
 
 	case config.ModeStream:
 		for i, r := range rec {
+			if len(payloadBytes(r.Payload.After)) == 0 {
+				return i, noPayload()
+			}
 			keyValArgs, err := payloadToStreamArgs(payloadBytes(r.Payload.After), d.config.WriteNestedAsJSON)
 			if err != nil {
 				return i, fmt.Errorf("invalid payload: %w", err)

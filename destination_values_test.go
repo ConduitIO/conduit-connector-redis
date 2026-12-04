@@ -148,9 +148,66 @@ func TestDestinationValues_InvalidEscape(t *testing.T) {
 	}
 	requireValueUnsupported(t, err)
 
+	// a field NAME with an invalid escape is refused too (it used to be
+	// written as U+FFFD)
+	got, err = writeToStream(t, []byte(`{"\ud800":"x"}`), nil)
+	if got != nil {
+		t.Errorf("name: stored %q", got)
+	}
+	requireValueUnsupported(t, err)
+
+	// an escaped backslash followed by the text "ufffd" is not a U+FFFD
+	// escape, so it must not offset a real lone surrogate (the old U+FFFD
+	// counting heuristic let both of these through)
+	for _, payload := range []string{`{"a":"\\ufffd\ud800"}`, `{"a":"\\uFFFD\ud800"}`, `{"a":"\udc00"}`, `{"a":"\ud800\u0041"}`} {
+		got, err = writeToStream(t, []byte(payload), nil)
+		if got != nil {
+			t.Errorf("%s: stored %q", payload, got)
+		}
+		requireValueUnsupported(t, err)
+	}
+
+	// valid escapes are kept: a surrogate pair, an escaped backslash
+	got, err = writeToStream(t, []byte(`{"p":"\ud83d\ude00","q":"\\ud800"}`), nil)
+	if err != nil || !slices.Equal(got, []string{"p", "\U0001F600", "q", `\ud800`}) {
+		t.Fatalf("stored %q, err %v", got, err)
+	}
+
 	// a real U+FFFD in the payload is kept
 	got, err = writeToStream(t, []byte(`{"c":"\ufffd","d":"`+"\ufffd"+`"}`), nil)
 	if err != nil || !slices.Equal(got, []string{"c", "\ufffd", "d", "\ufffd"}) {
 		t.Fatalf("stored %q, err %v", got, err)
+	}
+}
+
+// A stream-mode delete (no payload) is refused with REDIS_VALUE_UNSUPPORTED.
+// It used to be refused with an uncoded "invalid json ... EOF" error.
+func TestDestinationValues_DeleteIsCoded(t *testing.T) {
+	host, port := test.RedisAddr(t)
+	key := test.UniqueKey(t)
+	conn := test.RedisConn(t)
+	_, _ = conn.Do("DEL", key)
+
+	for _, mode := range []string{"stream"} {
+		dst := Connector.NewDestination()
+		ctx := context.Background()
+		cfg := map[string]string{
+			config.KeyHost: host, config.KeyPort: port, config.KeyRedisKey: key, config.KeyMode: mode,
+		}
+		if err := test.ConfigureDestination(ctx, dst, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := dst.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = dst.Teardown(ctx) }()
+		n, err := dst.Write(ctx, []opencdc.Record{{Operation: opencdc.OperationDelete}})
+		if n != 0 {
+			t.Errorf("Write returned n=%d", n)
+		}
+		requireValueUnsupported(t, err)
+		if l, _ := redis.Int(conn.Do("EXISTS", key)); l != 0 {
+			t.Errorf("a delete created the stream")
+		}
 	}
 }

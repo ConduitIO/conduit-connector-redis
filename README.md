@@ -156,7 +156,7 @@ each value is written exactly as it is in the payload:
 
 A payload that is not valid UTF-8, has the same field twice, or a `\u` escape
 that is not valid Unicode is also refused with `REDIS_VALUE_UNSUPPORTED`, and so
-is a record without a payload (a delete). Earlier versions changed these values
+is a record without a payload (a delete). See [CHANGELOG.md](CHANGELOG.md) for the v0.4.0 migration notes. Earlier versions changed these values
 silently: numbers were reformatted (`12345678901234567890` became
 `1.2345678901234567e+19`, `10000000` became `1e+07`), booleans became `1`/`0`,
 objects became Go's `map[a:1]`, `null` became an empty string, duplicate fields
