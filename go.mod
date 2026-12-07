@@ -3,7 +3,7 @@ module github.com/conduitio-labs/conduit-connector-redis
 go 1.26.9
 
 require (
-	github.com/alicebob/miniredis/v2 v2.40.0
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/conduitio/conduit-commons v0.12.1
 	github.com/conduitio/conduit-connector-sdk v0.18.1
 	github.com/gomodule/redigo v1.9.3
