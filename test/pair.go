@@ -46,6 +46,22 @@ func (n Node) Conn(t testing.TB) redis.Conn {
 	return c
 }
 
+// ServerImageEnv names the environment variable that selects the image of the
+// servers these tests start themselves (RedisPair, RedisStandalone). It is
+// how the compatible-systems job (.github/workflows/compat.yml) runs the same
+// tests against Valkey. The image must provide a redis-server command (Valkey's
+// does) and answer to the same commands.
+const ServerImageEnv = "REDIS_TEST_IMAGE"
+
+// ServerImage returns the image of the servers the tests start: the value of
+// REDIS_TEST_IMAGE, or redis:7.
+func ServerImage() string {
+	if v := os.Getenv(ServerImageEnv); v != "" {
+		return v
+	}
+	return "redis:7"
+}
+
 // RedisPair starts two redis:7 containers on a private Docker network, the
 // second replicating the first, and waits until the replica is in sync. It
 // removes them when the test ends. Like RedisAddr, it fails when Docker is
@@ -69,7 +85,7 @@ func RedisPair(t testing.TB) (primary, replica Node) {
 		_ = dockerCmd(context.Background(), "network", "rm", network).Run()
 	})
 	start := func(name string, extra ...string) Node {
-		args := append([]string{"run", "-d", "--name", name, "--network", network, "-p", "127.0.0.1::6379", "redis:7", "redis-server"}, extra...)
+		args := append([]string{"run", "-d", "--name", name, "--network", network, "-p", "127.0.0.1::6379", ServerImage(), "redis-server"}, extra...)
 		docker(t, args...)
 		port := docker(t, "port", name, "6379/tcp")
 		port = port[strings.LastIndex(port, ":")+1:]
@@ -166,7 +182,7 @@ func RedisStandalone(t testing.TB) Node {
 func RedisStandaloneWith(t testing.TB, serverArgs ...string) Node {
 	t.Helper()
 
-	return RedisStandaloneImage(t, "redis:7", serverArgs...)
+	return RedisStandaloneImage(t, ServerImage(), serverArgs...)
 }
 
 // RedisStandaloneImage is RedisStandaloneWith for a given image.
