@@ -17,6 +17,7 @@ package redis
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,12 @@ func openStreamSource(t *testing.T, key string, pos opencdc.Position, extra map[
 	cfg := map[string]string{
 		config.KeyHost: host, config.KeyPort: port, config.KeyRedisKey: key,
 		config.KeyMode: string(config.ModeStream), config.KeyPollingPeriod: "10ms",
+	}
+	// A position without a replication ID needs the upgrade opt-in; tests
+	// that exercise the other checks use plain positions, so the helper sets
+	// it unless the test names the option itself (the refusal tests do).
+	if pos != nil && !strings.Contains(string(pos), "@") {
+		cfg["stream.acceptUnverifiedUpgrade"] = "true"
 	}
 	for k, v := range extra {
 		cfg[k] = v
@@ -64,7 +71,8 @@ func readStream(src sdk.Source, n int, timeout time.Duration) ([]string, error) 
 		if err != nil {
 			return got, err
 		}
-		got = append(got, string(rec.Position))
+		id, _, _ := strings.Cut(string(rec.Position), "@") // entry ID, without the replication ID
+		got = append(got, id)
 	}
 	return got, nil
 }

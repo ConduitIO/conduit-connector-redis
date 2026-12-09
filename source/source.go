@@ -43,6 +43,32 @@ type Config struct {
 	// REDIS_STREAM_GAP or REDIS_STREAM_GAP_UNVERIFIABLE. Those entries are
 	// never delivered. Mode stream only.
 	StreamAllowGap bool `json:"stream.allowGap" default:"false"`
+	// StreamAllowReset reads the stream from its first entry, with a
+	// warning, when the stream behind the position is gone (deleted,
+	// evicted, lost in a restart without persistence or a failover:
+	// REDIS_STREAM_MISSING) or was replaced (recreated, restored, failed
+	// over to a replica that is behind: REDIS_STREAM_RESET), instead of
+	// stopping. Entries of the old stream the source had not read are lost.
+	// Mode stream only.
+	StreamAllowReset bool `json:"stream.allowReset" default:"false"`
+	// StreamAllowFailover makes the source continue, with a warning, when it
+	// cannot prove the server holds everything the position was read from: the
+	// server was promoted from a replica (REDIS_STREAM_FAILOVER), its replication
+	// ID changed and links to nothing the source recorded, as after a restart from
+	// an older snapshot or more than one failover
+	// (REDIS_STREAM_FAILOVER_UNVERIFIABLE), or it does not report one, instead of
+	// stopping. Entries written to the previous server that had not reached this
+	// one are lost. Off by default. Mode stream only.
+	StreamAllowFailover bool `json:"stream.allowFailover" default:"false"`
+	// StreamAcceptUnverifiedUpgrade resumes from a position written before
+	// v0.4.0, which names no replication ID, without being able to check that
+	// the server still holds everything it was read from
+	// (REDIS_STREAM_POSITION_UNVERIFIED). Entries the previous server had
+	// after the position and this one lacks (restart from an older snapshot,
+	// failover to a replica that was behind) are skipped. It has no effect on
+	// a position that carries a replication ID and waives no other check. Off
+	// by default. Mode stream only.
+	StreamAcceptUnverifiedUpgrade bool `json:"stream.acceptUnverifiedUpgrade" default:"false"`
 }
 
 // Validate is called by the SDK after the configuration is decoded.
@@ -105,7 +131,8 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 		}
 	case config.ModeStream:
 		it, err = iterator.NewStreamIterator(ctx, redisClient, s.config.RedisKey, s.config.PollingPeriod, position,
-			iterator.StreamOptions{AllowGap: s.config.StreamAllowGap})
+			iterator.StreamOptions{AllowGap: s.config.StreamAllowGap, AllowFailover: s.config.StreamAllowFailover, AllowReset: s.config.StreamAllowReset,
+				AcceptUnverifiedUpgrade: s.config.StreamAcceptUnverifiedUpgrade})
 		if err != nil {
 			err = fmt.Errorf("couldn't create a stream iterator: %w", err)
 		}
