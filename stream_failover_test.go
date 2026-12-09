@@ -341,8 +341,8 @@ func TestStreamUpgrade_LegacyPositionAfterOlderRDB(t *testing.T) {
 	legacy := opencdc.Position("5-0") // as v0.3.x acked it: no replication ID
 
 	for _, extra := range []map[string]string{
-		nil,
-		{"stream.allowFailover": "true", "stream.allowGap": "true", "stream.allowReset": "true"}, // other waivers do not apply
+		{"stream.acceptUnverifiedUpgrade": "false"},
+		{"stream.acceptUnverifiedUpgrade": "false", "stream.allowFailover": "true", "stream.allowGap": "true", "stream.allowReset": "true"}, // other waivers do not apply
 	} {
 		src := openStreamSource(t, key, legacy, nodeCfg(node, extra))
 		got, err := readStream(src, 1, 2*time.Second)
