@@ -35,6 +35,9 @@ Release plan:
 
 Notes:
 
+- Downgrade from v0.4.0 to v0.3.x is not supported: v0.3.0 and v0.3.1 do not reliably refuse a v0.4 position (they returned
+  an empty record with no error in 21 of 40 runs against a real server). Reset the position before going back. See
+  the README, "Downgrade is not supported".
 - Pub/sub delete records (no payload) are refused with `REDIS_VALUE_UNSUPPORTED`
   in the pub/sub destination too (before: nil-pointer panic). There is no
   opt-in.
