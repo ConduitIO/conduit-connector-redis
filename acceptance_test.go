@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +34,12 @@ import (
 // not implement Redis' stream bookkeeping (XINFO, entries-added, trimming
 // metadata) or persistence, so it could not show how the connector behaves
 // against the server it is certified for.
-func TestAcceptance(t *testing.T) {
+func TestAcceptance(t *testing.T) { runAcceptance(t, false) }
+
+// TestAcceptanceV2 runs suite v2 against the real server.
+func TestAcceptanceV2(t *testing.T) { runAcceptance(t, true) }
+
+func runAcceptance(t *testing.T, v2 bool) {
 	host, port := test.RedisAddr(t)
 	conn := test.RedisConn(t)
 
@@ -55,7 +61,11 @@ func TestAcceptance(t *testing.T) {
 				Connector:         Connector,
 				SourceConfig:      sourceConf,
 				DestinationConfig: destConf,
-				GoleakOptions:     []goleak.Option{goleak.IgnoreCurrent()},
+				ReadAllFromSource: true,
+				Capabilities: sdk.AcceptanceCapabilities{
+					Destination: sdk.DestinationCapabilities{Idempotence: sdk.IdempotenceNo},
+				},
+				GoleakOptions: []goleak.Option{goleak.IgnoreCurrent()},
 			},
 		},
 		rand: rand.New(rand.NewSource(time.Now().UnixNano())), //nolint:gosec // only used for testing purpose
@@ -75,6 +85,12 @@ func TestAcceptance(t *testing.T) {
 		_, _ = conn.Do("DEL", sourceConf[config.KeyRedisKey])
 	}
 
+	if v2 {
+		sdk.AcceptanceTestV2(t, driver)
+
+		return
+	}
+
 	sdk.AcceptanceTest(t, driver)
 }
 
@@ -83,10 +99,23 @@ type AcceptanceTestDriver struct {
 	sdk.ConfigurableAcceptanceTestDriver
 }
 
+var positionCounter atomic.Int64
+
+// GenerateLargeRecord generates a record whose payload field value is size bytes long.
+func (d AcceptanceTestDriver) GenerateLargeRecord(t *testing.T, op opencdc.Operation, size int) opencdc.Record {
+	t.Helper()
+
+	r := d.GenerateRecord(t, op)
+	r.Payload.After = opencdc.RawData(fmt.Sprintf(`{"%s":"%s"}`, d.randString(32), strings.Repeat("x", size)))
+
+	return r
+}
+
 // GenerateRecord overrides the pre-defined generate record function to generate the records in required format.
 func (d AcceptanceTestDriver) GenerateRecord(*testing.T, opencdc.Operation) opencdc.Record {
 	key := d.Config.SourceConfig[config.KeyRedisKey]
 	return opencdc.Record{
+		Position:  opencdc.Position(fmt.Sprintf("pos-%d", positionCounter.Add(1))),
 		Operation: opencdc.OperationCreate,
 		Metadata:  opencdc.Metadata{"key": key},
 		Key:       opencdc.RawData(key),
