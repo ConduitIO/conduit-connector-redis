@@ -98,8 +98,9 @@ func TestOpenWithUserAuth(t *testing.T) {
 	d := new(Destination)
 	d.config.Host = mr.Host()
 	d.config.Port = mr.Port()
-	d.config.Mode = config.ModeStream
-	d.config.AcceptUnsyncedWrites = true // miniredis has no WAITAOF; TestDestinationAOF_* run against real Redis
+	// miniredis has no INFO replication and no WAITAOF: the stream Open path (replica check, AOF check) is
+	// tested against real Redis in TestDestinationAOF_*.
+	d.config.Mode = config.ModePubSub
 	d.config.Username = "dummy_user"
 	d.config.Password = "dummy_password"
 	mr.RequireUserAuth(d.config.Username, d.config.Password)
@@ -112,8 +113,9 @@ func TestOpen(t *testing.T) {
 	d := new(Destination)
 	d.config.Host = mr.Host()
 	d.config.Port = mr.Port()
-	d.config.Mode = config.ModeStream
-	d.config.AcceptUnsyncedWrites = true // miniredis has no WAITAOF; TestDestinationAOF_* run against real Redis
+	// miniredis has no INFO replication and no WAITAOF: the stream Open path (replica check, AOF check) is
+	// tested against real Redis in TestDestinationAOF_*.
+	d.config.Mode = config.ModePubSub
 	assert.NoError(t, d.Open(context.Background()))
 }
 

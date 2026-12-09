@@ -32,3 +32,8 @@ const AOFOff = "REDIS_AOF_OFF"
 // acknowledged; Conduit redelivers it and the stream may hold the entries
 // twice.
 const AOFNotSynced = "REDIS_AOF_NOT_SYNCED"
+
+// DestinationReplica: the destination was opened on a replica. A replica
+// refuses writes (READONLY), and one promoted later would accept entries
+// the old primary never saw.
+const DestinationReplica = "REDIS_DESTINATION_IS_REPLICA"

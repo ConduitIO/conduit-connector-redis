@@ -186,3 +186,85 @@ func TestDestinationAOF_Unsupported(t *testing.T) {
 		t.Fatalf("Open on redis 7.0: code %q, err %v", got, err)
 	}
 }
+
+// A batch that fails partway acknowledges the records before the failure, and
+// those must be synced like any other: the destination issues WAITAOF for the
+// written prefix before it returns n (the reviewer saw n=1 with only an XADD in
+// MONITOR).
+func TestDestinationAOF_PartialBatchSyncsTheWrittenPrefix(t *testing.T) {
+	node := test.RedisStandaloneWith(t, "--appendonly", "yes", "--appendfsync", "everysec")
+	key := test.UniqueKey(t)
+
+	dst, err := openAOFDestination(t, node, key, nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	before := waitAOFCalls(t, node)
+
+	recs := records(4)
+	recs[2].Payload.After = opencdc.RawData(`{"nested":{"a":1}}`) // refused: REDIS_VALUE_UNSUPPORTED
+
+	n, err := dst.Write(context.Background(), recs)
+	if got := codes.Of(err); got != codes.ValueUnsupported {
+		t.Fatalf("Write error code %q (%v), want %s", got, err, codes.ValueUnsupported)
+	}
+
+	if n != 2 {
+		t.Fatalf("n = %d, want the 2 records before the failure", n)
+	}
+
+	if got := waitAOFCalls(t, node) - before; got != 1 {
+		t.Fatalf("%d WAITAOF calls for the partial batch, want 1: the acknowledged prefix was not synced", got)
+	}
+}
+
+// If the prefix cannot be synced, nothing is acknowledged.
+func TestDestinationAOF_PartialBatchNackedWhenSyncFails(t *testing.T) {
+	node := test.RedisStandaloneWith(t, "--appendonly", "yes")
+	key := test.UniqueKey(t)
+
+	dst, err := openAOFDestination(t, node, key, nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// AOF turned off under the running destination: WAITAOF now fails.
+	if _, err := node.Conn(t).Do("CONFIG", "SET", "appendonly", "no"); err != nil {
+		t.Fatal(err)
+	}
+
+	recs := records(4)
+	recs[2].Payload.After = opencdc.RawData(`{"nested":{"a":1}}`)
+
+	n, err := dst.Write(context.Background(), recs)
+	if n != 0 || codes.Of(err) != codes.AOFOff {
+		t.Fatalf("Write = %d, %v (code %q); want 0 and %s: a prefix that cannot be synced must not be acknowledged",
+			n, err, codes.Of(err), codes.AOFOff)
+	}
+}
+
+func TestDestinationAOF_RefusesReplica(t *testing.T) {
+	_, replica := test.RedisPair(t)
+
+	_, err := openAOFDestination(t, replica, test.UniqueKey(t), map[string]string{"stream.acceptUnsyncedWrites": "true"})
+	if got := codes.Of(err); got != codes.DestinationReplica {
+		t.Fatalf("Open on a replica: code %q, err %v", got, err)
+	}
+}
+
+func TestDestinationAOF_SyncTimeoutBelowOneMillisecondRefused(t *testing.T) {
+	// WAITAOF blocks forever on a timeout of 0, which is what a sub-millisecond
+	// duration truncates to.
+	for _, v := range []string{"0s", "500us", "-1s"} {
+		dst := Connector.NewDestination()
+		cfg := map[string]string{
+			config.KeyHost: "localhost", config.KeyPort: "6379", config.KeyRedisKey: "k",
+			config.KeyMode: string(config.ModeStream), "stream.syncTimeout": v,
+		}
+
+		if err := test.ConfigureDestination(context.Background(), dst, cfg); err == nil {
+			t.Errorf("stream.syncTimeout %s was accepted", v)
+		}
+	}
+}

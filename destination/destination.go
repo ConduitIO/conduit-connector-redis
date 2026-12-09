@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/conduitio-labs/conduit-connector-redis/codes"
@@ -60,8 +61,10 @@ type Config struct {
 // Validate is called by the SDK after the configuration is decoded.
 func (c *Config) Validate(ctx context.Context) error {
 	errs := []error{c.DefaultDestinationMiddleware.Validate(ctx), c.Config.Validate()}
-	if c.SyncTimeout <= 0 {
-		errs = append(errs, fmt.Errorf("%q must be positive, got %v", "stream.syncTimeout", c.SyncTimeout))
+	// WAITAOF treats a timeout of 0 as "block forever", and a sub-millisecond
+	// duration truncates to 0.
+	if c.SyncTimeout < time.Millisecond {
+		errs = append(errs, fmt.Errorf("%q must be at least 1ms, got %v", "stream.syncTimeout", c.SyncTimeout))
 	}
 
 	return errors.Join(errs...)
@@ -98,7 +101,33 @@ func (d *Destination) Open(ctx context.Context) error {
 	}
 
 	if d.config.Mode == config.ModeStream {
+		if err := d.checkNotReplica(); err != nil {
+			return err
+		}
+
 		return d.checkAOF(ctx)
+	}
+
+	return nil
+}
+
+// checkNotReplica refuses a replica: it rejects writes, and the entries a
+// replica later promoted would accept are not the primary's.
+func (d *Destination) checkNotReplica() error {
+	info, err := redis.String(d.client.Do("INFO", "replication"))
+	if err != nil {
+		return fmt.Errorf("INFO replication: %w", err)
+	}
+
+	for _, line := range strings.Split(info, "\n") {
+		if role, ok := strings.CutPrefix(strings.TrimSpace(line), "role:"); ok && role == "slave" {
+			return &codes.Error{
+				Code:  codes.DestinationReplica,
+				Param: "redis.host",
+				Msg:   fmt.Sprintf("%s:%s is a replica (role:slave); a replica rejects writes", d.config.Host, d.config.Port),
+				Fix:   "point redis.host and redis.port at the primary",
+			}
+		}
 	}
 
 	return nil
@@ -200,41 +229,50 @@ func (d *Destination) Write(ctx context.Context, rec []opencdc.Record) (int, err
 		return len(rec), nil
 
 	case config.ModeStream:
-		for i, r := range rec {
-			if len(payloadBytes(r.Payload.After)) == 0 {
-				return i, noPayload()
-			}
-			keyValArgs, err := payloadToStreamArgs(payloadBytes(r.Payload.After), d.config.WriteNestedAsJSON)
-			if err != nil {
-				return i, fmt.Errorf("invalid payload: %w", err)
-			}
+		n, err := d.writeStream(rec)
 
-			args := []interface{}{
-				key, "*",
-			}
-
-			args = append(args, keyValArgs...)
-
-			_, err = d.client.Do("XADD", args...)
-			if err != nil {
-				return i, fmt.Errorf("error streaming message to key(%s):%w", key, err)
-			}
-		}
-
-		// Invariant 1: the batch is acknowledged only after the server synced
-		// it to disk. Entries XADDed above are in memory until now.
+		// Invariant 1: whatever the call acknowledges (the n records before
+		// a failure included) is acknowledged only after the server synced it
+		// to disk. Entries XADDed above are in memory until now. If the sync
+		// cannot be confirmed, nothing is acknowledged: the whole batch is
+		// redelivered.
 		// guard: stream-aof-wait tests=TestDestinationAOF_
-		if !d.config.AcceptUnsyncedWrites {
-			if err := d.waitAOF(); err != nil {
-				return 0, err
+		if n > 0 && !d.config.AcceptUnsyncedWrites {
+			if werr := d.waitAOF(); werr != nil {
+				return 0, werr
 			}
 		}
 
-		return len(rec), nil
+		return n, err
 
 	default:
 		return 0, fmt.Errorf("invalid mode(%s) encountered", string(d.config.Mode))
 	}
+}
+
+// writeStream XADDs the records in order and returns how many were written
+// before the first failure.
+func (d *Destination) writeStream(rec []opencdc.Record) (int, error) {
+	key := d.config.RedisKey
+
+	for i, r := range rec {
+		if len(payloadBytes(r.Payload.After)) == 0 {
+			return i, noPayload()
+		}
+
+		keyValArgs, err := payloadToStreamArgs(payloadBytes(r.Payload.After), d.config.WriteNestedAsJSON)
+		if err != nil {
+			return i, fmt.Errorf("invalid payload: %w", err)
+		}
+
+		args := append([]interface{}{key, "*"}, keyValArgs...)
+
+		if _, err = d.client.Do("XADD", args...); err != nil {
+			return i, fmt.Errorf("error streaming message to key(%s):%w", key, err)
+		}
+	}
+
+	return len(rec), nil
 }
 
 // Teardown is called by conduit server to stop the destination connector
