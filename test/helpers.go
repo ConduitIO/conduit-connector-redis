@@ -21,7 +21,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	commonscfg "github.com/conduitio/conduit-commons/config"
 	sdk "github.com/conduitio/conduit-connector-sdk"
@@ -51,6 +54,7 @@ func RedisAddr(t testing.TB) (host, port string) {
 	if !ok {
 		t.Fatalf("%s=%q is not host:port", RedisAddrEnv, addr)
 	}
+	enableAOF(t, host+":"+port)
 	return host, port
 }
 
@@ -141,4 +145,33 @@ func ConfigureDestination(ctx context.Context, dst sdk.Destination, cfg commonsc
 		return err
 	}
 	return sdk.Util.ParseConfig(ctx, cfg, dst.Config(), spec.DestinationParams)
+}
+
+var aofOnce sync.Once
+
+// enableAOF turns the append-only file on for the shared server, once per
+// test binary: the stream destination refuses a server without one, and the
+// shared server starts with persistence off. Tests that need it off use their
+// own container (RedisStandalone).
+func enableAOF(t testing.TB, addr string) {
+	t.Helper()
+	aofOnce.Do(func() {
+		conn, err := redis.Dial("tcp", addr)
+		if err != nil {
+			t.Fatalf("dial redis: %v", err)
+		}
+		defer conn.Close()
+		if _, err := conn.Do("CONFIG", "SET", "appendonly", "yes"); err != nil {
+			t.Fatalf("CONFIG SET appendonly yes: %v", err)
+		}
+		// Enabling it starts a rewrite; WAITAOF is only meaningful after it.
+		for range 100 {
+			info, _ := redis.String(conn.Do("INFO", "persistence"))
+			if strings.Contains(info, "aof_rewrite_in_progress:0") && strings.Contains(info, "aof_enabled:1") {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("the append-only file was not ready after enabling it")
+	})
 }

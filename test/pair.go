@@ -157,6 +157,21 @@ func waitFor(t testing.TB, d time.Duration, what string, ok func() bool) {
 // ends. The returned node is what a standalone production server looks like.
 func RedisStandalone(t testing.TB) Node {
 	t.Helper()
+
+	return RedisStandaloneWith(t)
+}
+
+// RedisStandaloneWith is RedisStandalone with extra redis-server arguments,
+// for example "--appendonly", "yes".
+func RedisStandaloneWith(t testing.TB, serverArgs ...string) Node {
+	t.Helper()
+
+	return RedisStandaloneImage(t, "redis:7", serverArgs...)
+}
+
+// RedisStandaloneImage is RedisStandaloneWith for a given image.
+func RedisStandaloneImage(t testing.TB, image string, serverArgs ...string) Node {
+	t.Helper()
 	requireDocker(t)
 	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -166,7 +181,7 @@ func RedisStandalone(t testing.TB) Node {
 	_ = l.Close()
 	name := fmt.Sprintf("redis-standalone-%d-%d", os.Getpid(), time.Now().UnixNano()%1e9)
 	t.Cleanup(func() { _ = dockerCmd(context.Background(), "rm", "-f", "-v", name).Run() })
-	docker(t, "run", "-d", "--name", name, "-p", "127.0.0.1:"+port+":6379", "redis:7", "redis-server")
+	docker(t, append([]string{"run", "-d", "--name", name, "-p", "127.0.0.1:" + port + ":6379", image, "redis-server"}, serverArgs...)...)
 	n := Node{Name: name, Host: "127.0.0.1", Port: port}
 	n.WaitReady(t)
 	return n

@@ -230,6 +230,8 @@ The config passed to `Configure` can contain the following fields.
 | `mode`           | the mode of running the connector. default is pubsub                                  | no       | "pubsub", "stream" |
 | `pollingPeriod`  | polling period for the CDC mode, formatted as a time.Duration string. default is "1s" | no       | "2s", "500ms"      |
 | `stream.allowGap` | continue, with a warning, past stream entries removed before they were read (see above). default is false | no | "true" |
+| `stream.acceptUnsyncedWrites` | acknowledge stream entries from memory, without `WAITAOF` (mode stream destination). Off by default: without it Open fails with `REDIS_AOF_OFF` on a server with `appendonly no` or Redis before 7.2 | false | `true` |
+| `stream.syncTimeout` | longest wait for the server to sync a batch to the append-only file (mode stream destination); past it the batch is not acknowledged (`REDIS_AOF_NOT_SYNCED`). Default 5s, at least 1ms (0 would block forever) | false | `5s` |
 | `stream.acceptUnverifiedUpgrade` | resume once from a position written before v0.4.0 (no replication ID) that cannot be checked, with a warning (`REDIS_STREAM_POSITION_UNVERIFIED`); no effect on a position that has the ID | false | `true` |
 | `stream.allowFailover` | continue, with a warning, after a failover to a promoted replica, when the replication ID changed and cannot be linked to the position, or when the server reports no replication ID (see Failover). default is false | no | "true" |
 | `stream.allowReset` | read the stream from its first entry, with a warning, when it was deleted, evicted, recreated or rewound (see above). default is false | no | "true" |
