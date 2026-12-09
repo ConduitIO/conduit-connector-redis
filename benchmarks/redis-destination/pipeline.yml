@@ -1,0 +1,29 @@
+version: "2.2"
+pipelines:
+  - id: redis-destination
+    status: running
+    name: redis-destination
+    description: >
+      Generator -> standalone:redis (stream mode) -> redis:7. The destination's
+      batch size and delay come from BATCH_SIZE and BATCH_DELAY; everything
+      else is the connector's default.
+    connectors:
+      - id: redis-destination:generator
+        type: source
+        plugin: builtin:generator
+        settings:
+          format.type: structured
+          format.options.id: int
+          format.options.name: string
+          format.options.payload: string
+          operations: create
+      - id: redis-destination:redis
+        type: destination
+        plugin: standalone:redis
+        settings:
+          redis.host: benchi-redis
+          redis.port: "6379"
+          redis.key: bench
+          mode: stream
+          sdk.batch.size: "${BATCH_SIZE}"
+          sdk.batch.delay: "${BATCH_DELAY}"

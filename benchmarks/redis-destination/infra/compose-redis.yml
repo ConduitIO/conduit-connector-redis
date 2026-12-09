@@ -1,0 +1,14 @@
+# redis:7 with the append-only file on. FSYNC is the setting under test.
+services:
+  redis:
+    image: redis:7
+    container_name: benchi-redis
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "${FSYNC:-everysec}"]
+    networks:
+      - benchi
+    volumes:
+      - ${OUT_DIR:-./out}:/out
+
+networks:
+  benchi:
+    external: true
