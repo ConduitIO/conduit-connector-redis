@@ -26,6 +26,27 @@ restart the server also need `REDIS_CONTAINER` (its Docker container). Set
 `REDIS_SKIP_REAL=1` to skip them explicitly. Unit tests that only need a
 protocol-level stand-in still use `miniredis`.
 
+`REDIS_TEST_IMAGE` selects the image of the servers the tests start themselves (a
+primary and a replica, a standalone server to kill); it defaults to `redis:7`. The
+`compat` workflow sets it to Valkey.
+
+## Compatible systems
+
+A system is listed as compatible only when a CI job runs this connector's
+integration suite against it (`.github/workflows/build.yml`, and `compat.yml`
+for the rest; images pinned by digest where the job is in `compat.yml`). Nothing
+here is claimed from a vendor's documentation. The stream destination needs
+`WAITAOF` (Redis 7.2 and later) to confirm a write reached disk, and the stream
+source reads the replication ID (`INFO replication`, `master_replid`); a server
+without `WAITAOF` is refused at Open with `REDIS_AOF_OFF`, never acknowledged
+from memory.
+
+| System | Version tested | Result | Caveats |
+| --- | --- | --- | --- |
+| Redis | 7 (`redis:7`) | Pass (`build` job, every PR) | The reference. |
+| Valkey | 8.1.13 | Pass (`compat (valkey)`): the whole suite, including the tests that start their own primary and replica for failover and kill -9 | One skipped test, the Dragonfly refusal below, which needs a server without `WAITAOF`. `WAITAOF` and `master_replid` both work. |
+| Dragonfly | v2.1.0 (`df-v2.1`) | **Not supported: the stream destination refuses it** | No `WAITAOF` (`unknown command`), so `compat (dragonfly refused)` proves that Open fails with `REDIS_AOF_OFF` on a real server and nothing is written. The rest of the suite cannot run on it as designed: the test harness turns the append-only file on with `CONFIG SET appendonly`, which Dragonfly does not implement. Pub/sub mode and the stream source were not exercised against it and are not claimed. `stream.acceptUnsyncedWrites` overrides the refusal and is not a supported configuration. |
+
 ## Redis Source
 
 The redis connector watches for new data being added in a *single* redis key supplied in `redis.key`. 

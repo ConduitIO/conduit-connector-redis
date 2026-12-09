@@ -1,0 +1,87 @@
+name: compat
+
+# "Works with X" is claimed only for what a job here runs against X. README,
+# "Compatible systems", lists exactly these jobs. Update a digest and the README
+# row together.
+on:
+  schedule:
+    - cron: '8 8 * * 1'
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+  pull_request:
+    paths:
+      - '.github/workflows/compat.yml'
+      - 'test/**'
+      - 'compat_refusal_test.go'
+      - 'destination/**'
+      - 'source/**'
+      - 'go.mod'
+
+permissions:
+  contents: read
+
+jobs:
+  # The whole suite, including the tests that start their own servers
+  # (REDIS_TEST_IMAGE) for replication, failover and kill -9, against Valkey.
+  valkey:
+    name: compat (valkey)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # valkey/valkey:8.1.13
+      VALKEY_IMAGE: valkey/valkey@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Start Valkey
+        run: |
+          docker run -d --name compat-valkey -p 6379:6379 "$VALKEY_IMAGE"
+          until docker exec compat-valkey valkey-cli ping | grep -q PONG; do sleep 1; done
+          docker exec compat-valkey valkey-cli INFO server | grep -E 'valkey_version|redis_version'
+
+      - name: Test
+        run: make test GOTEST_FLAGS="-v -count=1" REDIS_ADDR=localhost:6379 REDIS_CONTAINER=compat-valkey
+        env:
+          REDIS_TEST_IMAGE: ${{ env.VALKEY_IMAGE }}
+
+  # Dragonfly has no WAITAOF, the only way a Redis-compatible server confirms a
+  # write reached disk, so the stream destination must refuse it with
+  # REDIS_AOF_OFF instead of acknowledging from memory. This job proves the
+  # refusal against a real server. Dragonfly is listed as unsupported.
+  dragonfly:
+    name: compat (dragonfly refused)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0
+      DRAGONFLY_IMAGE: docker.dragonflydb.io/dragonflydb/dragonfly@sha256:94891bb22ce2fb0f7a5a3ff1bb3b2fbbc5830e2523293e47723d87fa3e5b1184
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Start Dragonfly
+        run: |
+          docker run -d --name compat-dragonfly -p 6379:6379 --ulimit memlock=-1 "$DRAGONFLY_IMAGE"
+          for _ in $(seq 1 30); do
+            (exec 3<>/dev/tcp/127.0.0.1/6379 && printf 'PING\r\n' >&3 && head -c 5 <&3 | grep -q PONG) 2>/dev/null && break
+            sleep 1
+          done
+
+      - name: The stream destination refuses a server without WAITAOF
+        env:
+          REDIS_NO_WAITAOF_ADDR: 127.0.0.1:6379
+        run: |
+          set -o pipefail
+          go test -race -count=1 -run '^TestDestinationAOF_RefusesServerWithoutWAITAOF$' -v . | tee dragonfly.log
+          # A skipped test is not a proof.
+          grep -q -- '--- PASS: TestDestinationAOF_RefusesServerWithoutWAITAOF' dragonfly.log
