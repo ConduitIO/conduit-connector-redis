@@ -259,10 +259,12 @@ func TestCheckFailover(t *testing.T) {
 		info   streamInfo
 		want   string
 		adopts string
+		optIn  bool
 	}{
 		{name: "same history", lastID: "5-0", replID: r1, info: streamInfo{replID: r1, role: "master", replID2: zeroReplID}},
 		{name: "first poll adopts", lastID: "0-0", info: streamInfo{replID: r1, role: "master"}, adopts: r1},
-		{name: "legacy position adopts", lastID: "5-0", info: streamInfo{replID: r1, role: "master"}, adopts: r1},
+		{name: "legacy position refused", lastID: "5-0", info: streamInfo{replID: r1, role: "master"}, want: codes.StreamPositionUnverified},
+		{name: "legacy position, opt-in", lastID: "5-0", info: streamInfo{replID: r1, role: "master"}, adopts: r1, optIn: true},
 		{name: "promoted replica", lastID: "5-0", replID: r1, info: streamInfo{replID: r2, replID2: r1, role: "master"}, want: codes.StreamFailover},
 		{name: "demoted primary", lastID: "5-0", replID: r1, info: streamInfo{replID: r2, replID2: zeroReplID, role: "slave"}, want: codes.StreamFailover},
 		// Unlinked: a crash restart from an older RDB looks exactly like this,
@@ -275,7 +277,7 @@ func TestCheckFailover(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			i := &StreamIterator{key: "k", lastID: tt.lastID, replID: tt.replID}
+			i := &StreamIterator{key: "k", lastID: tt.lastID, replID: tt.replID, opts: StreamOptions{AcceptUnverifiedUpgrade: tt.optIn}}
 			err := i.checkFailover(tt.info)
 			if tt.want != "" {
 				assert.Equal(t, tt.want, codes.Of(err), "err: %v", err)

@@ -67,6 +67,15 @@ type Config struct {
 	// stopping. Entries written to the previous server that had not reached this
 	// one are lost. Off by default. Mode stream only.
 	StreamAllowFailover bool `json:"stream.allowFailover" default:"false"`
+	// StreamAcceptUnverifiedUpgrade resumes from a position written before
+	// v0.4.0, which names no replication ID, without being able to check that
+	// the server still holds everything it was read from
+	// (REDIS_STREAM_POSITION_UNVERIFIED). Entries the previous server had
+	// after the position and this one lacks (restart from an older snapshot,
+	// failover to a replica that was behind) are skipped. It has no effect on
+	// a position that carries a replication ID and waives no other check. Off
+	// by default. Mode stream only.
+	StreamAcceptUnverifiedUpgrade bool `json:"stream.acceptUnverifiedUpgrade" default:"false"`
 }
 
 // Validate is called by the SDK after the configuration is decoded.
@@ -130,10 +139,11 @@ func (s *Source) Open(ctx context.Context, position opencdc.Position) error {
 	case config.ModeStream:
 		it, err = iterator.NewStreamIterator(ctx, redisClient, s.config.RedisKey, s.config.PollingPeriod, position,
 			iterator.StreamOptions{
-				AllowGap:         s.config.StreamAllowGap,
-				AllowReset:       s.config.StreamAllowReset,
-				AllowFailover:    s.config.StreamAllowFailover,
-				AllowLossyValues: s.config.StreamAllowLossyValues,
+				AllowGap:                s.config.StreamAllowGap,
+				AllowReset:              s.config.StreamAllowReset,
+				AllowFailover:           s.config.StreamAllowFailover,
+				AcceptUnverifiedUpgrade: s.config.StreamAcceptUnverifiedUpgrade,
+				AllowLossyValues:        s.config.StreamAllowLossyValues,
 			})
 		if err != nil {
 			err = fmt.Errorf("couldn't create a stream iterator: %w", err)

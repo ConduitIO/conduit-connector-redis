@@ -188,9 +188,19 @@ every record position carries it: `<ms>-<seq>@<master_replid>`. It stops with:
   `REDIS_STREAM_FAILOVER`.
 
 Set `stream.allowFailover: true` to continue on the new server, with a
-warning; entries the previous server had not replicated are lost. Positions
-written before v0.4.0 (plain entry IDs) still resume; the one poll after such
-a resume cannot be checked, and the position after it is.
+warning; entries the previous server had not replicated are lost. 
+**Upgrading from v0.3.x.** A position written before v0.4.0 is a plain entry ID
+and names no replication history, so the source cannot tell whether the server
+lost entries since it was acked (a restart from an older snapshot, a failover to
+a replica that was behind). Reproduced on redis 7.4: position `5-0` resumed after
+a restart from a snapshot taken before `6-0` and `7-0`, read `100-0`, and the two
+entries were never delivered. So the first poll from such a position stops with
+`REDIS_STREAM_POSITION_UNVERIFIED`. Check that no restart from an older snapshot
+or failover to a lagging replica happened since the last ack, then set
+`stream.acceptUnverifiedUpgrade: true` for one run: it resumes with a warning,
+and every position the source emits afterwards carries the replication ID and is
+checked. The opt-in has no effect on a position that carries the ID and waives
+no other check (`stream.allowFailover` does not waive it either).
 
 **Downgrade is not supported.** v0.3.x cannot read the new positions
 (`<ms>-<seq>@<replication id>`), and it does not reliably refuse them: against
@@ -231,6 +241,7 @@ The config passed to `Configure` can contain the following fields.
 | `mode`           | the mode of running the connector. default is pubsub                                  | no       | "pubsub", "stream" |
 | `pollingPeriod`  | polling period for the CDC mode, formatted as a time.Duration string. default is "1s" | no       | "2s", "500ms"      |
 | `stream.allowGap` | continue, with a warning, past stream entries removed before they were read (see above). default is false | no | "true" |
+| `stream.acceptUnverifiedUpgrade` | resume once from a position written before v0.4.0 (no replication ID) that cannot be checked, with a warning (`REDIS_STREAM_POSITION_UNVERIFIED`); no effect on a position that has the ID | false | `true` |
 | `stream.allowFailover` | continue, with a warning, after a failover to a promoted replica, when the replication ID changed and cannot be linked to the position, or when the server reports no replication ID (see Failover). default is false | no | "true" |
 | `stream.allowReset` | read the stream from its first entry, with a warning, when it was deleted, evicted, recreated or rewound (see above). default is false | no | "true" |
 | `stream.allowLossyValues` | produce a record, with a warning, for an entry with a repeated field name or non-UTF-8 bytes (see above). default is false | no | "true" |
