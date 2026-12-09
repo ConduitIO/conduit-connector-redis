@@ -45,6 +45,8 @@ Facts about Redis these rely on, checked on redis 7.4.12 with `redis-cli`:
 
 The failover check fails closed: a replication ID change it cannot link to the position is an error, not a restart, because a crash restart from an older snapshot and a second failover look identical to a harmless restart in `INFO replication`. A position written before v0.4.0 has no replication ID, so the first resume from one cannot be checked (decision pending, see the PR). Sentinel was not run: the connector connects to one address and Sentinel automates the `REPLICAOF NO ONE` the tests run by hand.
 
+A position written before v0.4.0 has no replication ID, so the check cannot run on it. Reproduced against redis 7.4.12: `5-0`, then `SAVE`, `XADD 6-0 7-0`, `kill -9` and restart, `XADD 100-0`; the plain position resumed and read `[100-0]`. It now stops with `REDIS_STREAM_POSITION_UNVERIFIED` unless `stream.acceptUnverifiedUpgrade` is set (test `TestStreamUpgrade_LegacyPositionAfterOlderRDB`; with the guard removed it read `[100-0]` with no error). The opt-in does not waive the check on a position that has the ID (`TestStreamUpgrade_OptInDoesNotWaiveACheckedPosition`).
+
 Not covered: Sentinel and Cluster discovery (the connector connects to one
 address), and entries Redis itself loses (an unreplicated failover, a restart
 without AOF): the source cannot recover those. It reports that the server's history changed and stops; it does not know which entries were lost.

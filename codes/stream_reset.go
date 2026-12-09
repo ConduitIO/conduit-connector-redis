@@ -38,4 +38,11 @@ const (
 	// server does not report a replication ID. Entries written to the previous
 	// server after its last sync may be gone, and the stream cannot show it.
 	StreamFailoverUnverifiable = "REDIS_STREAM_FAILOVER_UNVERIFIABLE"
+	// StreamPositionUnverified: the position was written before v0.4.0 and
+	// carries no replication ID, so the source cannot tell whether the server
+	// it reads now still holds everything that position was read from (a
+	// failover to a replica that was behind, or a restart from an older
+	// snapshot, since the position was acked). Entries the old server had and
+	// this one does not are skipped without a trace.
+	StreamPositionUnverified = "REDIS_STREAM_POSITION_UNVERIFIED"
 )
