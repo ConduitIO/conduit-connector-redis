@@ -164,6 +164,16 @@ func enableAOF(t testing.TB, addr string) {
 		if _, err := conn.Do("CONFIG", "SET", "appendonly", "yes"); err != nil {
 			t.Fatalf("CONFIG SET appendonly yes: %v", err)
 		}
+		// A test-environment choice, not a recommendation: under the default
+		// appendfsync everysec the destination's WAITAOF after each batch
+		// waits for the next once-a-second fsync, so the acceptance suite's
+		// time-bound cases (DST-03, DST-09) cannot ack a batch more than about
+		// once a second. "always" syncs on every write and takes that wait
+		// away. The durability and throughput trade is measured in
+		// benchmarks/ and described in the README.
+		if _, err := conn.Do("CONFIG", "SET", "appendfsync", "always"); err != nil {
+			t.Fatalf("CONFIG SET appendfsync always: %v", err)
+		}
 		// Enabling it starts a rewrite; WAITAOF is only meaningful after it.
 		for range 100 {
 			info, _ := redis.String(conn.Do("INFO", "persistence"))

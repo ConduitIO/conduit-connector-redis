@@ -312,6 +312,52 @@ silently: numbers were reformatted (`12345678901234567890` became
 objects became Go's `map[a:1]`, `null` became an empty string, duplicate fields
 kept the last value and invalid bytes became U+FFFD.
 
+### Durability and throughput
+
+Redis acknowledges `XADD` from memory. The destination therefore calls `WAITAOF 1 0` once per batch and acknowledges
+the batch only after the server reports it synced to the append-only file (see `stream.acceptUnsyncedWrites` and
+`stream.syncTimeout`). What one wait costs depends on `appendfsync`:
+
+* `everysec` (Redis's default for an AOF): `WAITAOF` returns at the next once-a-second fsync, so **one batch is
+  acknowledged per second**. Throughput is the batch size per second.
+* `always`: the server fsyncs on every write, `WAITAOF` returns at once, but every `XADD` pays an fsync. Throughput is
+  bound by the per-record `XADD`, and the batch size hardly matters.
+
+So with no batching (the SDK's own default, `sdk.batch.size: 0`) one record is acknowledged per second under
+`everysec`. The destination's defaults are therefore `sdk.batch.size: 10000` and `sdk.batch.delay: 100ms`, so one wait
+covers many records. Set `sdk.batch.size: 0` to turn batching off.
+
+Measured with benchi (`benchmarks/redis-destination`: Conduit v0.22.2, generator source, `redis:7`, `appendonly yes`,
+ground truth read from Redis with `XLEN`, 60 s windows, 5 rounds with the conditions alternated, one warm-up run
+discarded, an A/A control, Docker Desktop on an Apple M-series laptop that other work shared: the load average is
+recorded next to every run). Medians; the full table and the raw runs are in
+`benchmarks/redis-destination/results/20261208_213750/`:
+
+| appendfsync | `sdk.batch.size` | median records/s | cv |
+|---|---|---|---|
+| everysec | 0 (old default) | 1.0 | 1.2% |
+| everysec | 1000 | 975 | 0.0% |
+| everysec | **10000 (new default)** | **9,842** | 0.4% |
+| everysec | 50000 | 11,727 | 4.4% |
+| always | 0 (old default) | 1,861 | 11.3% |
+| always | 1000 | 1,960 | 13.6% |
+| always | 10000 | 1,948 | 13.6% |
+| always | 50000 | 1,996 | 14.2% |
+
+What the numbers support, and what they do not:
+
+* Under `everysec`, batching is the difference between 1 and 9,842 records/s, and the effect is far above the noise
+  (cv 0.4% to 4.4%). 10000 gets 84% of what 50000 gets, without the larger redelivery window and memory of a 50000
+  batch; 50000 was not chosen for that reason, which is a judgment, not a measurement.
+* Under `always`, the four batch sizes (1,861 to 1,996 records/s) are **not distinguishable**: the A/A control
+  (the same condition run as two arms) differs by +13.5% at the median and each condition has a cv of 11% to 17%. The
+  per-record `XADD` and its fsync are the limit there; the destination does not pipeline `XADD` yet.
+* `sdk.batch.delay` was held at 100ms in every batched condition, and the generator saturated the batch size, so the
+  delay did not bind and its value is **not** supported by these runs. It only matters for a slow source: a batch
+  then waits up to 100ms for more records and then up to a second for the fsync under `everysec`.
+* The records of a batch that were not acknowledged when it fails are redelivered, so a larger batch redelivers more
+  records after a failure.
+
 ### Configuration
 
 The config passed to `Configure` can contain the following fields.
@@ -325,5 +371,7 @@ The config passed to `Configure` can contain the following fields.
 | `redis.username` | the username to use for redis connection                                    | no       | "sample_user"      |
 | `redis.password` | the password to use for redis connection                                    | no       | "sample_password"  |
 | `mode`           | the mode of running the connector. default is pubsub                        | no       | "pubsub", "stream" |
+| `sdk.batch.size` | maximum records per batch; one `WAITAOF` covers a batch. default is 10000 (0 turns batching off) | no | "10000" |
+| `sdk.batch.delay` | maximum time an incomplete batch waits before it is written. default is 100ms | no | "100ms" |
 | `stream.writeNestedAsJSON` | write objects, arrays and null as their JSON text instead of refusing the record (see above). default is false | no | "true" |
 | `pubsub.allowMessageLoss` | must be `true` to run in `pubsub` mode: a message published while nobody is subscribed is dropped by Redis. default is false | in pubsub mode | "true" |
