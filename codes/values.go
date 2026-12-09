@@ -19,3 +19,16 @@ package codes
 // stream.writeNestedAsJSON), a field name appears twice, or the payload is
 // not valid UTF-8 (or has an escape that is not valid Unicode).
 const ValueUnsupported = "REDIS_VALUE_UNSUPPORTED"
+
+// AOFOff: the destination cannot confirm that a batch reached disk. The
+// server has no append-only file (appendonly no), does not support WAITAOF
+// (Redis before 7.2), or did not sync the batch within stream.syncTimeout.
+// Redis acknowledges XADD from memory, so a crash then loses entries the
+// destination had already acknowledged to Conduit.
+const AOFOff = "REDIS_AOF_OFF"
+
+// AOFNotSynced: the batch was written but WAITAOF did not report it synced to
+// the append-only file within stream.syncTimeout. Nothing in the batch is
+// acknowledged; Conduit redelivers it and the stream may hold the entries
+// twice.
+const AOFNotSynced = "REDIS_AOF_NOT_SYNCED"

@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/conduitio-labs/conduit-connector-redis/config"
@@ -98,6 +99,7 @@ func TestOpenWithUserAuth(t *testing.T) {
 	d.config.Host = mr.Host()
 	d.config.Port = mr.Port()
 	d.config.Mode = config.ModeStream
+	d.config.AcceptUnsyncedWrites = true // miniredis has no WAITAOF; TestDestinationAOF_* run against real Redis
 	d.config.Username = "dummy_user"
 	d.config.Password = "dummy_password"
 	mr.RequireUserAuth(d.config.Username, d.config.Password)
@@ -111,6 +113,7 @@ func TestOpen(t *testing.T) {
 	d.config.Host = mr.Host()
 	d.config.Port = mr.Port()
 	d.config.Mode = config.ModeStream
+	d.config.AcceptUnsyncedWrites = true // miniredis has no WAITAOF; TestDestinationAOF_* run against real Redis
 	assert.NoError(t, d.Open(context.Background()))
 }
 
@@ -222,9 +225,10 @@ func TestWrite(t *testing.T) {
 			err: nil,
 			fn: func(conn *redigomock.Conn) {
 				conn.Command("XADD", key, "*", "some", "json").Expect("dummy_id")
+				conn.Command("WAITAOF", 1, 0, int64(5000)).Expect([]interface{}{int64(1), int64(0)})
 			},
 			destination: Destination{
-				config: Config{Config: config.Config{
+				config: Config{SyncTimeout: 5 * time.Second, Config: config.Config{
 					Mode:     config.ModeStream,
 					RedisKey: key,
 				}},

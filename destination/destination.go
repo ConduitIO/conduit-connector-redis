@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/conduitio-labs/conduit-connector-redis/codes"
 	"github.com/conduitio-labs/conduit-connector-redis/config"
@@ -42,11 +43,28 @@ type Config struct {
 	// because the JSON text cannot be told apart from a string with the same
 	// content.
 	WriteNestedAsJSON bool `json:"stream.writeNestedAsJSON" default:"false"`
+	// AcceptUnsyncedWrites acknowledges stream entries without waiting for
+	// the server to sync them to its append-only file (mode stream). Off by
+	// default: Redis acknowledges XADD from memory, so a Redis crash loses
+	// entries the destination already acknowledged. With it off the
+	// destination issues WAITAOF 1 0 after each batch and refuses to open
+	// (REDIS_AOF_OFF) on a server where that cannot work: appendonly no, or
+	// Redis before 7.2.
+	AcceptUnsyncedWrites bool `json:"stream.acceptUnsyncedWrites" default:"false"`
+	// SyncTimeout bounds the wait for the server to sync a batch to the
+	// append-only file (mode stream). A batch that is not synced in time is
+	// not acknowledged (REDIS_AOF_NOT_SYNCED).
+	SyncTimeout time.Duration `json:"stream.syncTimeout" default:"5s"`
 }
 
 // Validate is called by the SDK after the configuration is decoded.
 func (c *Config) Validate(ctx context.Context) error {
-	return errors.Join(c.DefaultDestinationMiddleware.Validate(ctx), c.Config.Validate())
+	errs := []error{c.DefaultDestinationMiddleware.Validate(ctx), c.Config.Validate()}
+	if c.SyncTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("%q must be positive, got %v", "stream.syncTimeout", c.SyncTimeout))
+	}
+
+	return errors.Join(errs...)
 }
 
 type Destination struct {
@@ -75,7 +93,65 @@ func (d *Destination) Open(ctx context.Context) error {
 
 	d.client = redisClient
 
-	return d.validateKey(redisClient)
+	if err := d.validateKey(redisClient); err != nil {
+		return err
+	}
+
+	if d.config.Mode == config.ModeStream {
+		return d.checkAOF(ctx)
+	}
+
+	return nil
+}
+
+// checkAOF fails Open on a server that cannot confirm writes reached disk.
+// Invariant 1: an entry is acknowledged only after it is durably handled,
+// and Redis acknowledges XADD from memory.
+// guard: stream-aof-open tests=TestDestinationAOF_
+func (d *Destination) checkAOF(ctx context.Context) error {
+	if d.config.AcceptUnsyncedWrites {
+		sdk.Logger(ctx).Warn().Str("code", codes.AOFOff).
+			Msg("stream.acceptUnsyncedWrites is set: entries are acknowledged from memory; a Redis crash loses entries already acknowledged")
+
+		return nil
+	}
+
+	return d.waitAOF()
+}
+
+// waitAOF blocks until everything this connection wrote is synced to the
+// append-only file (WAITAOF 1 0, Redis 7.2+).
+func (d *Destination) waitAOF() error {
+	ms := d.config.SyncTimeout.Milliseconds()
+
+	reply, err := redis.Values(d.client.Do("WAITAOF", 1, 0, ms))
+	if err != nil {
+		return &codes.Error{
+			Code:  codes.AOFOff,
+			Param: "stream.acceptUnsyncedWrites",
+			Msg: fmt.Sprintf("stream %q: the server cannot confirm writes reached disk (WAITAOF failed: %v); "+
+				"Redis acknowledges XADD from memory, so a crash would lose entries already acknowledged", d.config.RedisKey, err),
+			Fix: "run Redis 7.2 or later with appendonly yes (appendfsync always for the strongest guarantee), " +
+				"or set stream.acceptUnsyncedWrites: true to acknowledge from memory",
+			Err: err,
+		}
+	}
+
+	if len(reply) < 1 {
+		return fmt.Errorf("unexpected WAITAOF reply: %v", reply)
+	}
+
+	if local, _ := redis.Int(reply[0], nil); local < 1 {
+		return &codes.Error{
+			Code:  codes.AOFNotSynced,
+			Param: "stream.syncTimeout",
+			Msg: fmt.Sprintf("stream %q: the batch was not synced to the append-only file within %v", d.config.RedisKey,
+				d.config.SyncTimeout),
+			Fix: "the batch is not acknowledged and is redelivered; check disk latency and appendfsync, or raise stream.syncTimeout",
+		}
+	}
+
+	return nil
 }
 
 func (d *Destination) validateKey(client redis.Conn) error {
@@ -142,6 +218,15 @@ func (d *Destination) Write(ctx context.Context, rec []opencdc.Record) (int, err
 			_, err = d.client.Do("XADD", args...)
 			if err != nil {
 				return i, fmt.Errorf("error streaming message to key(%s):%w", key, err)
+			}
+		}
+
+		// Invariant 1: the batch is acknowledged only after the server synced
+		// it to disk. Entries XADDed above are in memory until now.
+		// guard: stream-aof-wait tests=TestDestinationAOF_
+		if !d.config.AcceptUnsyncedWrites {
+			if err := d.waitAOF(); err != nil {
+				return 0, err
 			}
 		}
 

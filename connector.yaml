@@ -238,6 +238,26 @@ specification:
         type: string
         default: ""
         validations: []
+      - name: stream.acceptUnsyncedWrites
+        description: |-
+          AcceptUnsyncedWrites acknowledges stream entries without waiting for
+          the server to sync them to its append-only file (mode stream). Off by
+          default: Redis acknowledges XADD from memory, so a Redis crash loses
+          entries the destination already acknowledged. With it off the
+          destination issues WAITAOF 1 0 after each batch and refuses to open
+          (REDIS_AOF_OFF) on a server where that cannot work: appendonly no, or
+          Redis before 7.2.
+        type: bool
+        default: "false"
+        validations: []
+      - name: stream.syncTimeout
+        description: |-
+          SyncTimeout bounds the wait for the server to sync a batch to the
+          append-only file (mode stream). A batch that is not synced in time is
+          not acknowledged (REDIS_AOF_NOT_SYNCED).
+        type: duration
+        default: 5s
+        validations: []
       - name: stream.writeNestedAsJSON
         description: |-
           WriteNestedAsJSON writes a payload field whose value is an object, an
