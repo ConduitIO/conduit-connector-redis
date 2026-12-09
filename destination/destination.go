@@ -31,6 +31,11 @@ import (
 const (
 	keyTypeNone   = "none"
 	keyTypeStream = "stream"
+
+	// DefaultBatchSize and DefaultBatchDelay are the default sdk.batch.size and
+	// sdk.batch.delay of the destination.
+	DefaultBatchSize  = 10000
+	DefaultBatchDelay = 100 * time.Millisecond
 )
 
 // Config is the destination configuration.
@@ -79,7 +84,17 @@ type Destination struct {
 
 // NewDestination returns an instance of sdk.Destination
 func NewDestination() sdk.Destination {
-	return sdk.DestinationWithMiddleware(&Destination{})
+	d := &Destination{}
+	// Defaults of the destination's batching (conn-sdk-cli specgen writes a
+	// non-zero initial value into connector.yaml as the parameter's default).
+	// Chosen from the measurements in benchmarks/redis-destination (README,
+	// "Durability and throughput"). The SDK's own default is no batching, which
+	// makes the destination issue one WAITAOF per record: under appendfsync
+	// everysec that measured 1.0 record/s, against 9842 records/s at 10000.
+	d.config.BatchSize = DefaultBatchSize
+	d.config.BatchDelay = DefaultBatchDelay
+
+	return sdk.DestinationWithMiddleware(d)
 }
 
 // Config returns the destination configuration the SDK decodes into.

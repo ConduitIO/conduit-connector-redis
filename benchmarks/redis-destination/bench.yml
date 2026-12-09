@@ -1,0 +1,57 @@
+# benchi config for the Redis stream destination: how much does one WAITAOF per
+# batch cost under appendfsync everysec and always, and what batch size makes it
+# cheap. One generator -> standalone:redis (stream mode) -> redis:7 pipeline.
+#
+# Parameters come from the environment (benchi passes the shell environment to
+# docker compose, and Conduit expands ${VAR} in pipeline files):
+#   FSYNC       redis appendfsync: everysec | always | no  (appendonly is yes)
+#   BATCH_SIZE  destination sdk.batch.size
+#   BATCH_DELAY destination sdk.batch.delay
+#   OUT_DIR     host directory the ground-truth files are written to
+# Run it with run.sh, which alternates the conditions and keeps the raw results.
+#
+# Ground truth is read from Redis (XLEN of the stream), not from Conduit's
+# metrics: benchi/METHODOLOGY.md in ConduitIO/conduit explains why engine
+# metrics do not count.
+
+infrastructure:
+  redis:
+    compose: ./infra/compose-redis.yml
+
+tools:
+  conduit:
+    compose: ./tools/compose-conduit.yml
+
+metrics:
+  docker:
+    collector: docker
+    settings:
+      containers:
+        - "benchi-conduit"
+        - "benchi-redis"
+
+tests:
+  - name: redis-destination
+    duration: 60s
+
+    steps:
+      pre-infrastructure:
+      post-infrastructure:
+      pre-tool:
+      post-tool:
+      pre-test:
+      during:
+        # Two XLEN samples inside the window; the rate is (b - a) / 40 s. The
+        # first 10 s absorb Conduit's start-up and the generator's ramp.
+        - name: "Ground truth: XLEN at 10 s and 50 s"
+          container: "benchi-redis"
+          run: |
+            sleep 10
+            redis-cli XLEN bench > /out/xlen_a
+            sleep 40
+            redis-cli XLEN bench > /out/xlen_b
+            redis-cli INFO persistence | grep -E 'aof_enabled|aof_last_write_status|aof_delayed_fsync' > /out/persistence
+            redis-cli INFO commandstats | grep -E 'cmdstat_(xadd|waitaof)' > /out/commandstats
+      post-test:
+      pre-cleanup:
+      post-cleanup:

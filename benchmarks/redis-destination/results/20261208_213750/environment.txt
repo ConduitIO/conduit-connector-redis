@@ -1,0 +1,9 @@
+date: 2026-12-09T05:37:52Z
+git: 19eac363ca56e2f5c1889dbfe5926c5f2ec0367e
+host: Darwin 25.6.0 arm64
+cpus: 16
+docker: 29.6.2
+docker cpus/mem: 16 / 8216018944
+conduit image:     image: ghcr.io/conduitio/conduit:v0.22.2
+redis image:     image: redis:7
+benchi: benchi (devel)

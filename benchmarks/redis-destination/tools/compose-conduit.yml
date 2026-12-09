@@ -1,0 +1,24 @@
+# Conduit with the Redis connector as a standalone plugin. run.sh builds the
+# connector for linux into ./connectors first (CGO off, so it runs in the image).
+services:
+  conduit:
+    image: ghcr.io/conduitio/conduit:v0.22.2
+    container_name: benchi-conduit
+    networks:
+      - benchi
+    environment:
+      CONDUIT_LOG_FORMAT: json
+      # Conduit refuses a network-reachable API without a token; nothing here calls it.
+      CONDUIT_API_HTTP_ADDRESS: 127.0.0.1:8080
+      CONDUIT_API_GRPC_ADDRESS: 127.0.0.1:8084
+      # ${VAR} in a connector setting needs the name on the operator allow list.
+      CONDUIT_ENV_ALLOW: "BATCH_SIZE BATCH_DELAY"
+      BATCH_SIZE: ${BATCH_SIZE:-0}
+      BATCH_DELAY: ${BATCH_DELAY:-0s}
+    volumes:
+      - ../pipeline.yml:/app/pipelines/pipeline.yml
+      - ../connectors:/app/connectors
+
+networks:
+  benchi:
+    external: true
