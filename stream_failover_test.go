@@ -307,7 +307,7 @@ func TestStreamFailover_LegacyPositionResumes(t *testing.T) {
 	_, _ = conn.Do("DEL", key)
 	xaddAtomically(t, conn, key, streamIDs(1, 5))
 
-	src := openStreamSource(t, key, opencdc.Position("3-0"), nil)
+	src := openStreamSource(t, key, opencdc.Position("3-0"), map[string]string{"stream.acceptUnverifiedUpgrade": "true"})
 	defer stopStreamSource(t, src)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -319,4 +319,75 @@ func TestStreamFailover_LegacyPositionResumes(t *testing.T) {
 	if id != "4-0" || len(replID) != 40 {
 		t.Errorf("position %q after a legacy position 3-0", rec.Position)
 	}
+}
+
+// The upgrade gap: a position from before v0.4.0 has no replication ID, so a
+// restart from an older snapshot cannot be seen. Reproduced on redis 7.4: the
+// plain position 5-0 resumed and read [100-0], skipping 6-0 and 7-0. The
+// source now refuses until stream.acceptUnverifiedUpgrade is set.
+func TestStreamUpgrade_LegacyPositionAfterOlderRDB(t *testing.T) {
+	node := test.RedisStandalone(t)
+	key := test.UniqueKey(t)
+	conn := node.Conn(t)
+	xaddAtomically(t, conn, key, streamIDs(1, 5))
+	if _, err := conn.Do("SAVE"); err != nil {
+		t.Fatal(err)
+	}
+	xaddAtomically(t, conn, key, streamIDs(6, 7)) // after the snapshot: lost in the crash
+	node.Kill(t)
+	node.Start(t)
+	xaddAtomically(t, node.Conn(t), key, []string{"100-0"})
+
+	legacy := opencdc.Position("5-0") // as v0.3.x acked it: no replication ID
+
+	for _, extra := range []map[string]string{
+		nil,
+		{"stream.allowFailover": "true", "stream.allowGap": "true", "stream.allowReset": "true"}, // other waivers do not apply
+	} {
+		src := openStreamSource(t, key, legacy, nodeCfg(node, extra))
+		got, err := readStream(src, 1, 2*time.Second)
+		stopStreamSource(t, src)
+		t.Logf("legacy position %s after the restart (extra %v): read %v, err %v", legacy, extra, got, err)
+		if len(got) != 0 {
+			t.Errorf("read %v from a legacy position after a restart from an older snapshot; 6-0 and 7-0 are lost", got)
+		}
+		requireCode(t, err, codes.StreamPositionUnverified)
+	}
+
+	// The named opt-in resumes (and 6-0 and 7-0 are gone, as the warning says).
+	src := openStreamSource(t, key, legacy, nodeCfg(node, map[string]string{"stream.acceptUnverifiedUpgrade": "true"}))
+	defer stopStreamSource(t, src)
+
+	got, err := readStream(src, 1, 5*time.Second)
+	if err != nil || len(got) != 1 || got[0] != "100-0" {
+		t.Errorf("with stream.acceptUnverifiedUpgrade: read %v, err %v", got, err)
+	}
+}
+
+// The opt-in has no effect once the position carries a replication ID: a
+// restart from an older snapshot is still REDIS_STREAM_FAILOVER_UNVERIFIABLE.
+func TestStreamUpgrade_OptInDoesNotWaiveACheckedPosition(t *testing.T) {
+	node := test.RedisStandalone(t)
+	key := test.UniqueKey(t)
+	conn := node.Conn(t)
+	xaddAtomically(t, conn, key, streamIDs(1, 5))
+
+	last := opencdc.Position("5-0@" + node.ReplID(t))
+	if _, err := conn.Do("SAVE"); err != nil {
+		t.Fatal(err)
+	}
+	xaddAtomically(t, conn, key, streamIDs(6, 7))
+	node.Kill(t)
+	node.Start(t)
+	xaddAtomically(t, node.Conn(t), key, []string{"100-0"})
+
+	src := openStreamSource(t, key, last, nodeCfg(node, map[string]string{"stream.acceptUnverifiedUpgrade": "true"}))
+	got, err := readStream(src, 1, 2*time.Second)
+	stopStreamSource(t, src)
+
+	if len(got) != 0 {
+		t.Errorf("read %v: the upgrade opt-in waived a check on a position that carries a replication ID", got)
+	}
+
+	requireCode(t, err, codes.StreamFailoverUnverifiable)
 }

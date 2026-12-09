@@ -47,7 +47,11 @@ const (
 	// failover to a promoted replica, or when continuity across a replication
 	// ID change cannot be verified.
 	paramAllowFailover = "stream.allowFailover"
-	fixStreamReset     = "check what happened to the stream; set stream.allowReset: true to read it from its first entry"
+	// paramAcceptUnverifiedUpgrade is the source parameter that resumes from
+	// a position written before v0.4.0 (no replication ID) without being
+	// able to check it. It has no effect on a position that carries one.
+	paramAcceptUnverifiedUpgrade = "stream.acceptUnverifiedUpgrade"
+	fixStreamReset               = "check what happened to the stream; set stream.allowReset: true to read it from its first entry"
 )
 
 // StreamOptions are the stream source settings that decide what happens when
@@ -70,6 +74,12 @@ type StreamOptions struct {
 	// does not report one (REDIS_STREAM_FAILOVER_UNVERIFIABLE). Entries the
 	// previous server had not replicated are lost. Off by default.
 	AllowFailover bool
+	// AcceptUnverifiedUpgrade resumes, with a warning, from a position that
+	// has no replication ID (written before v0.4.0) although the server may
+	// not hold everything it was read from (REDIS_STREAM_POSITION_UNVERIFIED).
+	// It does not waive any other check and has no effect once the position
+	// carries a replication ID. Off by default.
+	AcceptUnverifiedUpgrade bool
 }
 
 type StreamIterator struct {
@@ -413,8 +423,38 @@ func (i *StreamIterator) checkFailover(info streamInfo) error {
 	}
 	switch {
 	case i.replID == "":
-		// A position from before v0.4.0, or the first poll: adopt the
-		// server's history. This one resume cannot be checked.
+		// Nothing read yet: adopt the server's history, there is nothing to
+		// lose.
+		if i.lastID == startID {
+			i.replID = info.replID
+
+			break
+		}
+		// A position from before v0.4.0: it names no replication history, so
+		// a failover to a replica that was behind, or a restart from an
+		// older snapshot, since it was acked cannot be seen. Reproduced on
+		// redis 7.4: 5-0 resumed after a restart from a snapshot taken
+		// before 6-0 and 7-0 read [100-0], and the two entries were never
+		// delivered. Fail closed: only the named opt-in resumes.
+		// guard: stream-position-unverified tests=TestStreamUpgrade_
+		if !i.opts.AcceptUnverifiedUpgrade {
+			return &codes.Error{
+				Code:  codes.StreamPositionUnverified,
+				Param: paramAcceptUnverifiedUpgrade,
+				Msg: fmt.Sprintf("stream %q: position %s was written before v0.4.0 and names no replication ID, so the source "+
+					"cannot tell whether this server (replication ID %s) holds every entry that position was read from; "+
+					"entries after %s that the previous server had and this one lacks would be skipped", i.key, i.lastID,
+					info.replID, i.lastID),
+				Fix: "check that the server was not restarted from an older snapshot or failed over to a replica that was behind since " +
+					"the last ack, then set stream.acceptUnverifiedUpgrade: true for one run; the positions the source emits " +
+					"afterwards carry the replication ID and are checked",
+			}
+		}
+
+		sdk.Logger(context.Background()).Warn().Str("code", codes.StreamPositionUnverified).Str("key", i.key).
+			Str("position", i.lastID).Msg("stream.acceptUnverifiedUpgrade is set: resuming from a position with no replication " +
+			"ID; entries the previous server had after it and this one lacks are skipped")
+
 		i.replID = info.replID
 	case info.replID == i.replID:
 	case (info.replID2 == i.replID && info.replID2 != zeroReplID) || info.role == roleReplica:

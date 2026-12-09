@@ -70,6 +70,19 @@ specification:
         type: string
         default: ""
         validations: []
+      - name: stream.acceptUnverifiedUpgrade
+        description: |-
+          StreamAcceptUnverifiedUpgrade resumes from a position written before
+          v0.4.0, which names no replication ID, without being able to check that
+          the server still holds everything it was read from
+          (REDIS_STREAM_POSITION_UNVERIFIED). Entries the previous server had
+          after the position and this one lacks (restart from an older snapshot,
+          failover to a replica that was behind) are skipped. It has no effect on
+          a position that carries a replication ID and waives no other check. Off
+          by default. Mode stream only.
+        type: bool
+        default: "false"
+        validations: []
       - name: stream.allowFailover
         description: |-
           StreamAllowFailover makes the source continue, with a warning, when it
