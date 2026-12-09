@@ -16,7 +16,6 @@ package destination
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -36,6 +35,13 @@ const (
 type Config struct {
 	sdk.DefaultDestinationMiddleware
 	config.Config
+
+	// WriteNestedAsJSON writes a payload field whose value is an object, an
+	// array or null as its compact JSON text (mode stream). Off by default:
+	// the destination refuses such a record with REDIS_VALUE_UNSUPPORTED,
+	// because the JSON text cannot be told apart from a string with the same
+	// content.
+	WriteNestedAsJSON bool `json:"stream.writeNestedAsJSON" default:"false"`
 }
 
 // Validate is called by the SDK after the configuration is decoded.
@@ -106,6 +112,9 @@ func (d *Destination) Write(ctx context.Context, rec []opencdc.Record) (int, err
 	switch d.config.Mode {
 	case config.ModePubSub:
 		for i, r := range rec {
+			if r.Payload.After == nil {
+				return i, noPayload()
+			}
 			_, err := d.doWithCtx(ctx, "PUBLISH", key, string(r.Payload.After.Bytes()))
 			if err != nil {
 				return i, fmt.Errorf("error publishing message to channel(%s): %w", key, err)
@@ -116,7 +125,10 @@ func (d *Destination) Write(ctx context.Context, rec []opencdc.Record) (int, err
 
 	case config.ModeStream:
 		for i, r := range rec {
-			keyValArgs, err := payloadToStreamArgs(r.Payload.After)
+			if len(payloadBytes(r.Payload.After)) == 0 {
+				return i, noPayload()
+			}
+			keyValArgs, err := payloadToStreamArgs(payloadBytes(r.Payload.After), d.config.WriteNestedAsJSON)
 			if err != nil {
 				return i, fmt.Errorf("invalid payload: %w", err)
 			}
@@ -157,20 +169,10 @@ func (d *Destination) doWithCtx(ctx context.Context, cmd string, args ...interfa
 	return cwt.DoContext(ctx, cmd, args...)
 }
 
-// payloadToStreamArgs converts the payload from the record to args to be sent in redis command
-func payloadToStreamArgs(payload opencdc.Data) ([]interface{}, error) {
-	recMap := make(map[string]interface{})
-
-	if err := json.Unmarshal(payload.Bytes(), &recMap); err != nil {
-		return nil, fmt.Errorf("invalid json received in payload: %w", err)
+// payloadBytes returns the payload's bytes, or nil when there is none.
+func payloadBytes(d opencdc.Data) []byte {
+	if d == nil {
+		return nil
 	}
-
-	keyValArgs := make([]interface{}, 0, 2*len(recMap))
-	for key, val := range recMap {
-		keyValArgs = append(keyValArgs, key, val)
-	}
-	if len(keyValArgs) == 0 {
-		return nil, fmt.Errorf("no key-value pair received")
-	}
-	return keyValArgs, nil
+	return d.Bytes()
 }

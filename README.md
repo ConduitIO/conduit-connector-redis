@@ -190,9 +190,14 @@ every record position carries it: `<ms>-<seq>@<master_replid>`. It stops with:
 Set `stream.allowFailover: true` to continue on the new server, with a
 warning; entries the previous server had not replicated are lost. Positions
 written before v0.4.0 (plain entry IDs) still resume; the one poll after such
-a resume cannot be checked, and the position after it is. v0.3.x cannot read
-the new positions: a downgrade stops with Redis's `Invalid stream ID` error on the first read
-(it fails closed), so reset the pipeline's position to downgrade.
+a resume cannot be checked, and the position after it is.
+
+**Downgrade is not supported.** v0.3.x cannot read the new positions
+(`<ms>-<seq>@<replication id>`), and it does not reliably refuse them: against
+a real server v0.3.1 refused the position in 19 of 40 runs and in 21 returned an
+empty record with no error, which, once acknowledged, restarts the source at
+`0-0`. Never give a v0.4 position to v0.3.0 or v0.3.1. To go back to v0.3.x,
+reset the pipeline's position first, which discards the resume point.
 
 #### Position Handling
 
@@ -252,7 +257,26 @@ In case of Pub/Sub mode there is no validation on channel type, as the channel n
 ### Writer
 
 The Redis destination implements Write function, whenever a new messages are received, it is pushed to redis key.
-In case of Stream Mode, the message should be of valid type `map[string]string`, an odd number of arguments will result in an error.
+
+In stream mode the payload must be a JSON object; each field becomes a field of
+the stream entry (`XADD <key> * field value ...`), in the payload's order, and
+each value is written exactly as it is in the payload:
+
+* a string is written as the string;
+* a number or a boolean is written as its JSON text (`12345678901234567890`,
+  `1e3`, `true`), never reformatted;
+* an object, an array or `null` is refused with `REDIS_VALUE_UNSUPPORTED`, unless
+  `stream.writeNestedAsJSON: true` is set: then it is written as its compact
+  JSON text (`{"a":1}`, `null`), which a reader cannot tell apart from a string
+  with the same content.
+
+A payload that is not valid UTF-8, has the same field twice, or a `\u` escape
+that is not valid Unicode is also refused with `REDIS_VALUE_UNSUPPORTED`, and so
+is a record without a payload (a delete). See [CHANGELOG.md](CHANGELOG.md) for the v0.4.0 migration notes. Earlier versions changed these values
+silently: numbers were reformatted (`12345678901234567890` became
+`1.2345678901234567e+19`, `10000000` became `1e+07`), booleans became `1`/`0`,
+objects became Go's `map[a:1]`, `null` became an empty string, duplicate fields
+kept the last value and invalid bytes became U+FFFD.
 
 ### Configuration
 
@@ -267,4 +291,5 @@ The config passed to `Configure` can contain the following fields.
 | `redis.username` | the username to use for redis connection                                    | no       | "sample_user"      |
 | `redis.password` | the password to use for redis connection                                    | no       | "sample_password"  |
 | `mode`           | the mode of running the connector. default is pubsub                        | no       | "pubsub", "stream" |
+| `stream.writeNestedAsJSON` | write objects, arrays and null as their JSON text instead of refusing the record (see above). default is false | no | "true" |
 | `pubsub.allowMessageLoss` | must be `true` to run in `pubsub` mode: a message published while nobody is subscribed is dropped by Redis. default is false | in pubsub mode | "true" |
