@@ -24,7 +24,7 @@ v0.3.1 and earlier were published from the `conduitio-labs` identity.
 
 ### Since v0.3.1
 
-- **Fixed: data replay after a dropped connection (#201).** In v0.3.0 and v0.3.1, when the source's connection to Redis dropped, `Next` returned an empty record with a nil error. The engine acknowledged it, the empty position became the pipeline's stored position, and on the next start the source read the stream again from `0-0`, replaying every entry the pipeline had already delivered (duplicates at the destination). It now stops with an error and resumes from the last acknowledged position. Who is affected: anyone running a stream-mode source on v0.3.0 or v0.3.1 whose Redis connection dropped (restart, failover, network loss, idle timeout). What to check: compare the position stored for each pipeline with the last record you expect delivered; a position that is empty or `0-0`, or a destination holding duplicates from the start of the stream, means it happened. Upgrading fixes it going forward; it does not repair duplicates already written.
+- **Fixed: data replay after a dropped connection (#201).** In v0.3.0 and v0.3.1, when the source's connection to Redis dropped, `Next` returned an empty record with a nil error. The engine acknowledged it, the empty position became the pipeline's stored position, and on the next start the source read the stream again from `0-0`, replaying every entry the pipeline had already delivered (duplicates at the destination). It now stops with an error and resumes from the last acknowledged position. Who is affected: anyone running a stream-mode source on v0.3.0 or v0.3.1 whose Redis connection dropped, and anyone who points v0.3.x at a v0.4.0 position (restart, failover, network loss, idle timeout). What to check: compare the position stored for each pipeline with the last record you expect delivered; a position that is empty or `0-0`, or a destination holding duplicates from the start of the stream, means it happened. Upgrading fixes it going forward; it does not repair duplicates already written.
 - Build: migrated to `conduit-connector-sdk` v0.12.0 to v0.18.1; acceptance tests run on a real Redis (#201).
 - Acceptance suite v2 runs against a real Redis (#213).
 - CI: fixed the GoReleaser release workflow (#192).
@@ -51,28 +51,25 @@ v0.3.1 and earlier were published from the `conduitio-labs` identity.
 | The stream destination refuses a server that cannot confirm a write reached disk (`REDIS_AOF_OFF`: `appendonly no` or Redis before 7.2) and waits for `WAITAOF 1 0` after every batch before acknowledging it. Before: acknowledged from memory, lost on a Redis crash. | #214 | Destinations on Redis without AOF | Enable `appendonly yes` (7.2+), or accept memory acknowledgement | `stream.acceptUnsyncedWrites: true` |
 | The destination batches by default: `sdk.batch.size` 10000 and `sdk.batch.delay` 100ms (was 0, no batching). With the WAITAOF change, no batching meant one acknowledged record per second under `appendfsync everysec` (measured 1.0 rec/s against 9,842 at 10000). Records now wait up to the delay for their batch, and after a failure the unacknowledged records of a larger batch are redelivered. | #215 | Everyone using the destination | Set `sdk.batch.size: 0` to restore per-record writes (and per-record WAITAOF) | `sdk.batch.size: 0` |
 | The stream destination refuses to open on a replica (`REDIS_DESTINATION_IS_REPLICA`). Before: every write failed with READONLY. | #214 | Destinations pointed at a replica | Point it at the primary | none |
-| Failover to a promoted replica: `REDIS_STREAM_FAILOVER`; a replication ID change that links to nothing the position records (crash restart of a standalone server from an older RDB, a second failover): `REDIS_STREAM_FAILOVER_UNVERIFIABLE`, so **a standalone server restart that changes `master_replid` stops the source until `stream.allowFailover` is set**. Record positions become `<ms>-<seq>@<master_replid>`; plain positions from v0.3.x still resume (checked from the next poll on). v0.3.x cannot read the new positions, so reset the position to downgrade. | #204 | Sentinel or managed failover setups | Replay what the old primary had not replicated | `stream.allowFailover: true` |
+| Failover to a promoted replica: `REDIS_STREAM_FAILOVER`; a replication ID change that links to nothing the position records (crash restart of a standalone server from an older RDB, a second failover): `REDIS_STREAM_FAILOVER_UNVERIFIABLE`, so **a standalone server restart that changes `master_replid` stops the source until `stream.allowFailover` is set**. Record positions become `<ms>-<seq>@<master_replid>`; plain positions from v0.3.x still resume (checked from the next poll on). v0.3.x cannot read the new positions; downgrade is not supported (see Notes). | #204 | Sentinel or managed failover setups | Replay what the old primary had not replicated | `stream.allowFailover: true` |
 | Destination (stream mode) writes JSON numbers and booleans as their raw text. Booleans change from `1`/`0` to `true`/`false`; large and small numbers stop being rewritten (`1e+07`). | #205 | Destinations that wrote booleans or floats | Update readers of the stream | none (exact text is the new behavior) |
 | Destination refuses values it cannot write exactly, with `REDIS_VALUE_UNSUPPORTED`: nested objects and arrays, null, duplicate field names, invalid UTF-8 or invalid `\u` escapes in names or values, and records without a payload (deletes). Before: rewritten silently, and deletes panicked. | #205 | Payloads with nested values, null, or delete records | Flatten the payload, or drop delete records upstream | `stream.writeNestedAsJSON: true` for objects, arrays and null only. Duplicates, invalid UTF-8/escapes and deletes have no opt-in. |
 | Source refuses entries it cannot turn into JSON exactly (repeated field names, non-UTF-8 names or values): `REDIS_ENTRY_UNREPRESENTABLE`. Before: last wins, U+FFFD. | #206 | Streams written by other producers | Fix the producer | `stream.allowLossyValues: true` |
 
 Notes:
 
-- **Do not roll back to v0.3.0 or v0.3.1.** Downgrade is not supported, and
-  it reintroduces the empty-record bug fixed in #201: v0.3.x returns an empty
-  record with no error when its connection drops (and, against a v0.4.0
-  position, did so in 21 of 40 runs against a real server). Once the engine
-  acks that record the stored position is empty, and the source restarts at
-  `0-0` and replays the whole stream. See the README, "Downgrade is not
-  supported". Fix forward instead: stay on v0.4.0 and use the opt-ins in the
-  table above for the specific check that blocks you.
-- If you have no choice but to go back: stop the pipeline first, note the
-  last acknowledged entry ID (the part of the position before `@`), and start
-  v0.3.x with the position set to that plain entry ID (`<ms>-<seq>`), never
-  with a v0.4.0 position and never with an empty or reset one (a reset also
-  replays from `0-0`). Expect at-least-once duplicates at the destination, and
-  watch the stored position: if it is ever empty or `0-0`, stop the pipeline.
-  Return to v0.4.0 as soon as you can.
+- **Do not roll back to v0.3.0 or v0.3.1: there is no safe way back.**
+  Downgrade is not supported, and it reintroduces the empty-record bug fixed in
+  #201. Given a v0.4.0 position, v0.3.x either errors or returns an empty
+  record with no error (21 of 40 runs against a real server). Once the engine
+  acknowledges that record, the source restarts at `0-0` and replays the whole
+  stream to the destination, the same failure as the #201 entry above. Conduit
+  has no command that sets a source position: it can keep the stored v0.4.0
+  position, which v0.3.x may turn into an empty record and a replay from `0-0`,
+  or delete it, which replays from `0-0` at once. If you must run v0.3.x
+  anyway, expect the whole stream to be replayed to the destination, and make
+  sure the destination tolerates duplicates before you start. See the README,
+  "Downgrade is not supported".
 - Pub/sub delete records (no payload) are refused with `REDIS_VALUE_UNSUPPORTED`
   in the pub/sub destination too (before: nil-pointer panic). There is no
   opt-in.
