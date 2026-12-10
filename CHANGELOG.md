@@ -58,9 +58,21 @@ v0.3.1 and earlier were published from the `conduitio-labs` identity.
 
 Notes:
 
-- Downgrade from v0.4.0 to v0.3.x is not supported: v0.3.0 and v0.3.1 do not reliably refuse a v0.4.0 position (they returned
-  an empty record with no error in 21 of 40 runs against a real server). Reset the position before going back. See
-  the README, "Downgrade is not supported".
+- **Do not roll back to v0.3.0 or v0.3.1.** Downgrade is not supported, and
+  it reintroduces the empty-record bug fixed in #201: v0.3.x returns an empty
+  record with no error when its connection drops (and, against a v0.4.0
+  position, did so in 21 of 40 runs against a real server). Once the engine
+  acks that record the stored position is empty, and the source restarts at
+  `0-0` and replays the whole stream. See the README, "Downgrade is not
+  supported". Fix forward instead: stay on v0.4.0 and use the opt-ins in the
+  table above for the specific check that blocks you.
+- If you have no choice but to go back: stop the pipeline first, note the
+  last acknowledged entry ID (the part of the position before `@`), and start
+  v0.3.x with the position set to that plain entry ID (`<ms>-<seq>`), never
+  with a v0.4.0 position and never with an empty or reset one (a reset also
+  replays from `0-0`). Expect at-least-once duplicates at the destination, and
+  watch the stored position: if it is ever empty or `0-0`, stop the pipeline.
+  Return to v0.4.0 as soon as you can.
 - Pub/sub delete records (no payload) are refused with `REDIS_VALUE_UNSUPPORTED`
   in the pub/sub destination too (before: nil-pointer panic). There is no
   opt-in.
