@@ -23,7 +23,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
-	"github.com/conduitio-labs/conduit-connector-redis/codes"
+	"github.com/conduitio/conduit-connector-redis/codes"
 )
 
 const paramWriteNestedAsJSON = "stream.writeNestedAsJSON"

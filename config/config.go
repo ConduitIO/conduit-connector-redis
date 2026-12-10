@@ -22,7 +22,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/conduitio-labs/conduit-connector-redis/codes"
+	"github.com/conduitio/conduit-connector-redis/codes"
 	"github.com/gomodule/redigo/redis"
 )
 

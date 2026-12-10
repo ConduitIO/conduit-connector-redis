@@ -1,4 +1,4 @@
-module github.com/conduitio-labs/conduit-connector-redis/tools
+module github.com/conduitio/conduit-connector-redis/tools
 
 go 1.26.9
 

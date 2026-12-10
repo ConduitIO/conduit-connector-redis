@@ -19,8 +19,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/conduitio-labs/conduit-connector-redis/codes"
-	"github.com/conduitio-labs/conduit-connector-redis/test"
+	"github.com/conduitio/conduit-connector-redis/codes"
+	"github.com/conduitio/conduit-connector-redis/test"
 	"github.com/gomodule/redigo/redis"
 )
 

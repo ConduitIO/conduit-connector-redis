@@ -2,7 +2,7 @@ VERSION=$(shell git describe --tags --dirty --always)
 
 .PHONY: build
 build:
-	go build -ldflags "-X 'github.com/conduitio-labs/conduit-connector-redis.version=${VERSION}'" -o conduit-connector-redis cmd/connector/main.go
+	go build -ldflags "-X 'github.com/conduitio/conduit-connector-redis.version=${VERSION}'" -o conduit-connector-redis cmd/connector/main.go
 
 # Address of the real Redis server the acceptance and integration tests use.
 # `make up` starts one (redis:7) with docker compose.

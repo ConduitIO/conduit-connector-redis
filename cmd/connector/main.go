@@ -15,7 +15,7 @@
 package main
 
 import (
-	redis "github.com/conduitio-labs/conduit-connector-redis"
+	redis "github.com/conduitio/conduit-connector-redis"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 )
 

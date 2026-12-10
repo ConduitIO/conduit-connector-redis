@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduitio-labs/conduit-connector-redis/codes"
-	"github.com/conduitio-labs/conduit-connector-redis/test"
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-redis/codes"
+	"github.com/conduitio/conduit-connector-redis/test"
 )
 
 // Entries removed from a stream before the source read them must stop the

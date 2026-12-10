@@ -19,8 +19,8 @@ package redis
 import (
 	_ "embed"
 
-	"github.com/conduitio-labs/conduit-connector-redis/destination"
-	"github.com/conduitio-labs/conduit-connector-redis/source"
+	"github.com/conduitio/conduit-connector-redis/destination"
+	"github.com/conduitio/conduit-connector-redis/source"
 	sdk "github.com/conduitio/conduit-connector-sdk"
 )
 

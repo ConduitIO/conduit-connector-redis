@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduitio-labs/conduit-connector-redis/config"
-	"github.com/conduitio-labs/conduit-connector-redis/destination"
-	"github.com/conduitio-labs/conduit-connector-redis/test"
+	"github.com/conduitio/conduit-connector-redis/config"
+	"github.com/conduitio/conduit-connector-redis/destination"
+	"github.com/conduitio/conduit-connector-redis/test"
 )
 
 // The destination batches by default: with no batching every record is its own
