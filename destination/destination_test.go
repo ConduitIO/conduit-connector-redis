@@ -21,9 +21,9 @@ import (
 	"time"
 
 	miniredis "github.com/alicebob/miniredis/v2"
-	"github.com/conduitio-labs/conduit-connector-redis/config"
-	"github.com/conduitio-labs/conduit-connector-redis/test"
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-redis/config"
+	"github.com/conduitio/conduit-connector-redis/test"
 	"github.com/gomodule/redigo/redis"
 	"github.com/rafaeljusto/redigomock"
 	"github.com/stretchr/testify/assert"

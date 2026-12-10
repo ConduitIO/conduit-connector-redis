@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduitio-labs/conduit-connector-redis/test"
+	"github.com/conduitio/conduit-connector-redis/test"
 	"github.com/gomodule/redigo/redis"
 )
 

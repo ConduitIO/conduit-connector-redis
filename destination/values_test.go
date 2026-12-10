@@ -18,9 +18,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/conduitio-labs/conduit-connector-redis/codes"
-	"github.com/conduitio-labs/conduit-connector-redis/config"
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-redis/codes"
+	"github.com/conduitio/conduit-connector-redis/config"
 	"github.com/rafaeljusto/redigomock"
 	"github.com/stretchr/testify/assert"
 )

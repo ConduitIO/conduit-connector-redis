@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduitio-labs/conduit-connector-redis/codes"
-	"github.com/conduitio-labs/conduit-connector-redis/config"
-	"github.com/conduitio-labs/conduit-connector-redis/test"
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-redis/codes"
+	"github.com/conduitio/conduit-connector-redis/config"
+	"github.com/conduitio/conduit-connector-redis/test"
 	"github.com/gomodule/redigo/redis"
 )
 

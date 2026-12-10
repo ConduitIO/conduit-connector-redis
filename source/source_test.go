@@ -22,10 +22,10 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/conduitio-labs/conduit-connector-redis/config"
-	"github.com/conduitio-labs/conduit-connector-redis/source/mocks"
-	"github.com/conduitio-labs/conduit-connector-redis/test"
 	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-redis/config"
+	"github.com/conduitio/conduit-connector-redis/source/mocks"
+	"github.com/conduitio/conduit-connector-redis/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 )

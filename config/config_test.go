@@ -17,7 +17,7 @@ package config
 import (
 	"testing"
 
-	"github.com/conduitio-labs/conduit-connector-redis/codes"
+	"github.com/conduitio/conduit-connector-redis/codes"
 	"github.com/stretchr/testify/assert"
 )
 
