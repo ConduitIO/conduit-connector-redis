@@ -227,8 +227,12 @@ no other check (`stream.allowFailover` does not waive it either).
 (`<ms>-<seq>@<replication id>`), and it does not reliably refuse them: against
 a real server v0.3.1 refused the position in 19 of 40 runs and in 21 returned an
 empty record with no error, which, once acknowledged, restarts the source at
-`0-0`. Never give a v0.4 position to v0.3.0 or v0.3.1. To go back to v0.3.x,
-reset the pipeline's position first, which discards the resume point.
+`0-0`. Never give a v0.4 position to v0.3.0 or v0.3.1. There is no safe way
+back: Conduit has no command that sets a source position, so it can keep the
+stored v0.4.0 position, which v0.3.x may turn into an empty record and a replay
+from `0-0`, or delete it, which replays from `0-0` at once. If you must run
+v0.3.x anyway, expect the whole stream to be replayed to the destination, and
+make sure the destination tolerates duplicates before you start.
 
 #### Position Handling
 

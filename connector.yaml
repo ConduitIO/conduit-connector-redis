@@ -3,7 +3,7 @@ specification:
   name: redis
   summary: A Redis source and destination plugin for Conduit, written in Go.
   description: A Redis source and destination plugin for Conduit, written in Go. It supports Redis Pub/Sub and Streams.
-  version: v0.0.0-dev
+  version: v0.4.0
   author: Gophers Lab Technologies Pvt Ltd
   source:
     parameters:
