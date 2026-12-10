@@ -32,7 +32,7 @@ jobs:
       # valkey/valkey:8.1.13
       VALKEY_IMAGE: valkey/valkey@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -62,7 +62,7 @@ jobs:
       # docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0
       DRAGONFLY_IMAGE: docker.dragonflydb.io/dragonflydb/dragonfly@sha256:94891bb22ce2fb0f7a5a3ff1bb3b2fbbc5830e2523293e47723d87fa3e5b1184
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
         uses: actions/setup-go@v5
