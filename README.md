@@ -105,6 +105,7 @@ Subscription messages are the messages confirming the successful subscription to
 
 While starting the iterator, the connector first checks the type of the key, the valid redis key is of type `none` (key doesn't exist) or `stream`,
 Only then the iterator is initialized.
+A key of any other type stops the source at `Open` with `REDIS_KEY_WRONG_TYPE` (parameter `redis.key`); point `redis.key` at a stream or an unused key name.
 The stream iterator starts polling for new data every `pollingPeriod`. The new data slice is then inserted into a buffer that is checked on each Read request.
 The resulting sdk.Record has the following format:
 ```json
@@ -291,6 +292,14 @@ The Redis Destination Connector connects to a PUB/SUB channel or Redis stream ke
 configurations, If parsing was not successful, then an error will occur. After that, the `Open` method is called to
 validate the key type. In case of Stream mode, the key should be either of type `none`(key doesn't exist) or `stream`.
 In case of Pub/Sub mode there is no validation on channel type, as the channel name can coincide with existing keys of having different type. 
+
+In stream mode `Open` refuses two more things, each with a coded error:
+
+* `REDIS_KEY_WRONG_TYPE` (parameter `redis.key`): the key exists and is not a stream. Point `redis.key` at a stream or an
+  unused key name.
+* `REDIS_DESTINATION_IS_REPLICA` (parameter `redis.host`): the server reports `role:slave`. A replica rejects writes
+  (`READONLY`), and entries written to one that is promoted later are not the primary's. Point `redis.host` and
+  `redis.port` at the primary. Before v0.4.0 every write failed with `READONLY` instead.
 
 ### Writer
 
