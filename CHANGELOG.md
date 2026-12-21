@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.4.1 (unreleased)
+
+Built against conduit-connector-sdk v0.18.4. Since that release `Teardown`
+cancels the context given to `Open`, waits for `Open` and every `Read` to
+return, and when one does not return within 30 seconds fails with
+`sdk.source.reader_not_stopped` and skips the connector's own `Teardown`. The
+source had four places that waited on the server with no way out; each is now
+interrupted when the pipeline stops.
+
+- **Source, stream mode:** the `TYPE` check in `Open` and the polling round
+  trip (`MULTI`/`EXEC`) use redigo's `DoContext`. They ended only when the
+  server answered, so a server that accepted the connection and stopped
+  answering held `Open` or `Teardown` until the SDK gave up, and then the
+  connection and both goroutines were left open.
+- **Source, pubsub mode:** the listener waits for messages with
+  `ReceiveContext`. `Stop` used to send `UNSUBSCRIBE` and wait for the
+  server's reply to wake the listener, which hung the same way.
+- **Source, both modes:** a failed `Open` no longer leaves the tomb's watcher
+  goroutine (stream: and a ticker) running until the pipeline ends. With the
+  v0.18.4 contract that is the life of the pipeline.
+- No change to what is read, acked or positioned.
+
 ## v0.4.0 (2026-12-09)
 
 This release carries the Redis certification stack (#201 to #206), the
