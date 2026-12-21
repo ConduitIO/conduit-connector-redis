@@ -41,7 +41,15 @@ type PubSubIterator struct {
 // NewPubSubIterator creates a new instance of redis pubsub iterator and starts listening for new messages on channel
 func NewPubSubIterator(ctx context.Context, client redis.Conn, key string) (*PubSubIterator, error) {
 	psc := &redis.PubSubConn{Conn: client}
-	tmbWithCtx, _ := tomb.WithContext(ctx)
+
+	// subscribe to all the channels matching the passed pattern. This happens
+	// before the tomb exists: the tomb starts a goroutine that lives until
+	// ctx ends, and a failed constructor must not leave it behind.
+	if err := psc.Subscribe(key); err != nil {
+		return nil, err
+	}
+
+	tmbWithCtx, tctx := tomb.WithContext(ctx)
 	cdc := &PubSubIterator{
 		key:     key,
 		psc:     psc,
@@ -51,12 +59,9 @@ func NewPubSubIterator(ctx context.Context, client redis.Conn, key string) (*Pub
 		notify:  make(chan struct{}, 1),
 	}
 
-	// subscribe to all the channels matching the passed pattern
-	if err := psc.Subscribe(key); err != nil {
-		return nil, err
-	}
-
-	cdc.tomb.Go(cdc.startListener(ctx))
+	// tctx is cancelled when the tomb dies (Stop, a failure, or the Open ctx
+	// ending), which interrupts the listener's blocking receive.
+	cdc.tomb.Go(cdc.startListener(tctx))
 
 	return cdc, nil
 }
@@ -93,24 +98,26 @@ func (i *PubSubIterator) pop() (opencdc.Record, bool) {
 	return rec, true
 }
 
-// Stop stops the listener and waits for it to return. Receive blocks until
-// the server sends something, so Stop unsubscribes: the server's reply wakes
-// the listener, which then sees the tomb dying and closes the connection.
+// Stop stops the listener and waits for it to return. The listener blocks in
+// a receive that ends when the tomb's context is cancelled, which Kill does,
+// so Stop returns even when the server never sends anything again. (Before,
+// Stop sent UNSUBSCRIBE and relied on the server's reply to wake the
+// listener, which hung with a server that had stopped answering.) The
+// listener closes the connection on its way out.
 func (i *PubSubIterator) Stop() error {
 	i.tomb.Kill(errors.New("listener stopped"))
-	select {
-	case <-i.tomb.Dead():
-		// the listener already returned (connection error)
-		return nil
-	default:
-	}
-	if err := i.psc.Unsubscribe(); err != nil {
-		// The connection is broken, so Receive returns an error and the
-		// listener stops on its own; close it to make sure.
-		_ = i.psc.Close()
-	}
 	<-i.tomb.Dead()
 	return nil
+}
+
+// receive reads the next pub/sub reply and returns when ctx ends. redigo's
+// ReceiveContext closes the connection when it gives up. A connection that
+// does not support contexts (a test double) falls back to Receive.
+func (i *PubSubIterator) receive(ctx context.Context) interface{} {
+	if _, ok := i.psc.Conn.(redis.ConnWithContext); ok {
+		return i.psc.ReceiveContext(ctx)
+	}
+	return i.psc.Receive()
 }
 
 // startListener is the go routine function listening for new messages on provided channel in an infinite loop
@@ -124,7 +131,7 @@ func (i *PubSubIterator) startListener(ctx context.Context) func() error {
 				}
 				return fmt.Errorf("tomb error: %w", i.tomb.Err())
 			default:
-				switch n := i.psc.Receive().(type) {
+				switch n := i.receive(ctx).(type) {
 				case redis.Message:
 					metadata := opencdc.Metadata{
 						"type":    "message",
@@ -147,15 +154,18 @@ func (i *PubSubIterator) startListener(ctx context.Context) func() error {
 					}
 				case redis.Subscription:
 					// this message is only received at time of successful subscription/unsubscription
-					sdk.Logger(i.tomb.Context(ctx)).Trace().
+					sdk.Logger(ctx).Trace().
 						Str("kind", n.Kind).
 						Int("sub_count", n.Count).
 						Str("channel", n.Channel).
 						Msg("new subscription message received")
 				case redis.Pong:
-					sdk.Logger(i.tomb.Context(ctx)).Trace().
+					sdk.Logger(ctx).Trace().
 						Msg("pong message received")
 				case error:
+					// Close is idempotent; a receive that failed on a
+					// healthy-looking connection must not leave it open.
+					_ = i.psc.Close()
 					return n
 				default:
 					// There can only be 4 type of messages, if in future a new message type is added log unknown type error

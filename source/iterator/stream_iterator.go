@@ -126,7 +126,10 @@ func NewStreamIterator(ctx context.Context,
 	position opencdc.Position,
 	opts StreamOptions,
 ) (*StreamIterator, error) {
-	keyType, err := redis.String(client.Do("TYPE", key))
+	// The TYPE round trip runs in Open: ctx is the Open ctx, which the SDK
+	// cancels at Teardown, so it must be interruptible (DoContext), not a
+	// plain Do that waits for a server that never answers.
+	keyType, err := redis.String(doContext(ctx, client, "TYPE", key))
 	if err != nil {
 		return nil, fmt.Errorf("error fetching type of key(%s): %w", key, err)
 	}
@@ -138,9 +141,6 @@ func NewStreamIterator(ctx context.Context,
 			Fix:   "point redis.key at a stream or an unused key name",
 		}
 	}
-
-	tmbWithCtx, _ := tomb.WithContext(ctx)
-	ticker := time.NewTicker(pollingInterval)
 
 	lastID, replID := splitPosition(string(position))
 	if lastID == "" {
@@ -155,6 +155,12 @@ func NewStreamIterator(ctx context.Context,
 			Err:  err,
 		}
 	}
+
+	// Nothing that needs releasing is created before the checks above pass:
+	// the tomb starts a goroutine and the ticker holds a timer, and a failed
+	// constructor must leave neither behind.
+	tmbWithCtx, tctx := tomb.WithContext(ctx)
+	ticker := time.NewTicker(pollingInterval)
 
 	cdc := &StreamIterator{
 		key:             key,
@@ -172,7 +178,10 @@ func NewStreamIterator(ctx context.Context,
 		buffer: make(chan opencdc.Record, 1),
 	}
 
-	cdc.tomb.Go(cdc.startIterator(ctx))
+	// tctx is cancelled when the tomb dies (Stop, a failure, or the Open ctx
+	// ending), so a round trip to the server in a goroutine is interrupted
+	// by Stop instead of keeping it waiting.
+	cdc.tomb.Go(cdc.startIterator(tctx))
 	cdc.tomb.Go(cdc.flush)
 
 	return cdc, nil
@@ -210,17 +219,33 @@ func (i *StreamIterator) closedErr() error {
 
 // Stop stops the go routines
 //
-// It waits for both goroutines to return before it closes the connection:
-// redigo does not support Close concurrently with Do.
+// Killing the tomb cancels the context the goroutines run their round trips
+// with; redigo's DoContext then abandons the call and closes the connection,
+// so Stop returns even when the server never answers. It waits for both
+// goroutines to return before it closes the connection: redigo does not
+// support Close concurrently with Do.
 func (i *StreamIterator) Stop() error {
 	i.ticker.Stop()
 	i.tomb.Kill(errors.New("iterator stopped"))
 	<-i.tomb.Dead()
-	if err := i.client.Close(); err != nil {
+	if err := i.client.Close(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		// A connection DoContext closed because the context ended reports
+		// that context error here; it is closed, which is what Stop wants.
 		return fmt.Errorf("error closing the redis client: %w", err)
 	}
 	i.client = nil
 	return nil
+}
+
+// doContext runs a command so that it returns when ctx ends. redigo's DoContext
+// closes the connection when it gives up, so the connection is unusable
+// afterwards; the iterator only cancels ctx to stop. A connection that does
+// not support contexts (a test double) falls back to Do.
+func doContext(ctx context.Context, c redis.Conn, cmd string, args ...interface{}) (interface{}, error) {
+	if _, ok := c.(redis.ConnWithContext); ok {
+		return redis.DoContext(c, ctx, cmd, args...)
+	}
+	return c.Do(cmd, args...)
 }
 
 // startIterator is the go routine function used to poll the redis stream for new changes at regular intervals
@@ -303,7 +328,7 @@ func (i *StreamIterator) fetch(ctx context.Context) (streamInfo, []opencdc.Recor
 	if err := i.client.Send("INFO", "replication"); err != nil {
 		return streamInfo{}, nil, fmt.Errorf("error reading data from stream: %w", err)
 	}
-	replies, err := redis.Values(i.client.Do("EXEC"))
+	replies, err := redis.Values(doContext(ctx, i.client, "EXEC"))
 	if err != nil {
 		return streamInfo{}, nil, fmt.Errorf("error reading data from stream: %w", err)
 	}
