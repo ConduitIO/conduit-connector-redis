@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.4.1 (unreleased)
+## v0.4.1 (2026-12-21)
 
 Built against conduit-connector-sdk v0.18.4. Since that release `Teardown`
 cancels the context given to `Open`, waits for `Open` and every `Read` to
