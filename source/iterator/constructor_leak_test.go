@@ -45,7 +45,6 @@ func TestNewStreamIterator_FailedConstructorLeavesNothingRunning(t *testing.T) {
 }
 
 func TestNewPubSubIterator_FailedConstructorLeavesNothingRunning(t *testing.T) {
-	opt := goleak.IgnoreCurrent()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -53,7 +52,7 @@ func TestNewPubSubIterator_FailedConstructorLeavesNothingRunning(t *testing.T) {
 	conn, err := redis.Dial("tcp", mr.Addr())
 	require.NoError(t, err)
 	require.NoError(t, conn.Close()) // SUBSCRIBE on a closed connection fails
-	opt = goleak.IgnoreCurrent()
+	opt := goleak.IgnoreCurrent()
 	it, err := NewPubSubIterator(ctx, conn, "k")
 	require.Error(t, err)
 	require.Nil(t, it)

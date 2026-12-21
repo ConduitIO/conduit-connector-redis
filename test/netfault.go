@@ -15,6 +15,7 @@
 package test
 
 import (
+	"context"
 	"net"
 	"sync"
 	"testing"
@@ -26,7 +27,7 @@ import (
 // ends.
 func BlackHole(t testing.TB) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -76,7 +77,7 @@ type FreezableProxy struct {
 // NewFreezableProxy starts a proxy to target and stops it when the test ends.
 func NewFreezableProxy(t testing.TB, target string) *FreezableProxy {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -89,7 +90,7 @@ func NewFreezableProxy(t testing.TB, target string) *FreezableProxy {
 			if err != nil {
 				return
 			}
-			up, err := net.Dial("tcp", target)
+			up, err := new(net.Dialer).DialContext(context.Background(), "tcp", target)
 			if err != nil {
 				_ = c.Close()
 				continue
